@@ -38,6 +38,7 @@ def bootstrap_from_device(
             session,
             user_id=user_id,
             device_id=payload.device_id,
+            force=payload.force,
             payload=service_payload,
         )
         if service is not None:
@@ -57,6 +58,7 @@ def bootstrap_from_device(
             user_id=user_id,
             device_id=payload.device_id,
             service_id_map=service_id_map,
+            force=payload.force,
             payload=payment_payload,
         )
         if payment is not None:
@@ -123,6 +125,7 @@ def _upsert_service(
     *,
     user_id: UUID,
     device_id: str,
+    force: bool,
     payload: SyncServicePayload,
 ) -> tuple[ServiceAccount | None, str, SyncConflict | None]:
     server_id = _server_id_for_local(
@@ -152,7 +155,7 @@ def _upsert_service(
         )
         return service, "created", None
 
-    if _server_is_newer(service.last_modified_at, payload.last_modified_at):
+    if not force and _server_is_newer(service.last_modified_at, payload.last_modified_at):
         _remember_mapping(
             session,
             user_id=user_id,
@@ -186,6 +189,7 @@ def _upsert_payment(
     user_id: UUID,
     device_id: str,
     service_id_map: dict[str, str],
+    force: bool,
     payload: SyncPaymentPayload,
 ) -> tuple[PaymentInstance | None, str, SyncConflict | None]:
     server_id = _server_id_for_local(
@@ -226,7 +230,7 @@ def _upsert_payment(
         )
         return payment, "created", None
 
-    if _server_is_newer(payment.last_modified_at, payload.last_modified_at):
+    if not force and _server_is_newer(payment.last_modified_at, payload.last_modified_at):
         _remember_mapping(
             session,
             user_id=user_id,

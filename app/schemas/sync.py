@@ -85,6 +85,7 @@ class SyncBootstrapRequest(BaseModel):
     device_id: str = Field(min_length=1, max_length=160)
     platform: str = Field(default="android", max_length=32)
     app_schema_version: int | None = None
+    force: bool = False
     services: list[SyncServicePayload] = Field(default_factory=list)
     payments: list[SyncPaymentPayload] = Field(default_factory=list)
 

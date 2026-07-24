@@ -201,8 +201,8 @@ def refresh_payment_status(payment: PaymentInstance, today: date | None = None) 
         now = utc_now()
         payment.status = next_status
         payment.updated_at = now
-        payment.last_modified_at = now
-        payment.last_modified_platform = "server"
+        # Calendar-derived status changes should not win sync conflicts over
+        # explicit user edits made on Android or web.
         return True
     return False
 

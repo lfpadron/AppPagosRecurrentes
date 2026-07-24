@@ -4,6 +4,7 @@ from uuid import UUID
 
 from sqlmodel import Session, select
 
+from app.models.enums import PaymentStatus
 from app.models.payment_instance import PaymentInstance
 from app.models.service_account import ServiceAccount
 from app.schemas.sync import SyncBootstrapRequest, SyncPaymentPayload, SyncServicePayload
@@ -47,6 +48,63 @@ def test_bootstrap_is_idempotent_for_same_device_and_local_ids(session: Session)
     assert first.payment_id_map == second.payment_id_map
     assert second.updated_services == 1
     assert second.updated_payments == 1
+
+
+def test_bootstrap_reports_conflict_when_server_is_newer(session: Session) -> None:
+    payload = _bootstrap_payload()
+    first = bootstrap_from_device(session, user_id=USER_ID, payload=payload)
+    service = session.get(ServiceAccount, UUID(first.service_id_map["local-service-1"]))
+    payment = session.get(PaymentInstance, UUID(first.payment_id_map["local-payment-1"]))
+    assert service is not None
+    assert payment is not None
+
+    server_modified_at = datetime(2026, 7, 7, 12, 0, tzinfo=timezone.utc)
+    service.provider_name = "Proveedor web"
+    service.last_modified_at = server_modified_at
+    payment.status = PaymentStatus.overdue
+    payment.last_modified_at = server_modified_at
+    session.add(service)
+    session.add(payment)
+    session.commit()
+
+    result = bootstrap_from_device(session, user_id=USER_ID, payload=_bootstrap_payload())
+    session.refresh(service)
+    session.refresh(payment)
+
+    assert len(result.conflicts) == 2
+    assert {conflict.entity_type for conflict in result.conflicts} == {"service", "payment"}
+    assert service.provider_name == "Proveedor web"
+    assert payment.status == PaymentStatus.overdue
+
+
+def test_bootstrap_force_overwrites_server_newer_records(session: Session) -> None:
+    payload = _bootstrap_payload()
+    first = bootstrap_from_device(session, user_id=USER_ID, payload=payload)
+    service = session.get(ServiceAccount, UUID(first.service_id_map["local-service-1"]))
+    payment = session.get(PaymentInstance, UUID(first.payment_id_map["local-payment-1"]))
+    assert service is not None
+    assert payment is not None
+
+    server_modified_at = datetime(2026, 7, 7, 12, 0, tzinfo=timezone.utc)
+    service.provider_name = "Proveedor web"
+    service.last_modified_at = server_modified_at
+    payment.status = PaymentStatus.overdue
+    payment.last_modified_at = server_modified_at
+    session.add(service)
+    session.add(payment)
+    session.commit()
+
+    forced_payload = _bootstrap_payload()
+    forced_payload.force = True
+    result = bootstrap_from_device(session, user_id=USER_ID, payload=forced_payload)
+    session.refresh(service)
+    session.refresh(payment)
+
+    assert result.conflicts == []
+    assert result.updated_services == 1
+    assert result.updated_payments == 1
+    assert service.provider_name == "proveedor"
+    assert payment.status == PaymentStatus.paid
 
 
 def _bootstrap_payload() -> SyncBootstrapRequest:

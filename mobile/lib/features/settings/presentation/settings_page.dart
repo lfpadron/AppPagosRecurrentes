@@ -522,33 +522,47 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
                 else ...[
                   Text('Sesion: ${auth.userEmail ?? '-'}'),
                   const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      FilledButton.icon(
-                        onPressed: _syncing ? null : _bootstrapLocal,
-                        icon: const Icon(Icons.cloud_upload_outlined),
-                        label: Text(
-                          _syncing ? 'Sincronizando...' : 'Subir datos locales',
+                  if (isAndroidApp)
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: _syncing ? null : _bootstrapLocal,
+                          icon: const Icon(Icons.cloud_upload_outlined),
+                          label: Text(
+                            _syncing
+                                ? 'Sincronizando...'
+                                : 'Subir datos locales',
+                          ),
                         ),
-                      ),
-                      FilledButton.tonalIcon(
-                        onPressed: _syncing ? null : _pullRemote,
-                        icon: const Icon(Icons.cloud_download_outlined),
-                        label: Text(
-                          _syncing
-                              ? 'Sincronizando...'
-                              : 'Descargar cambios',
+                        OutlinedButton.icon(
+                          onPressed: _syncing
+                              ? null
+                              : () => _bootstrapLocal(force: true),
+                          icon: const Icon(Icons.priority_high_outlined),
+                          label: const Text('Forzar subida'),
                         ),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: _showConflictDemo,
-                        icon: const Icon(Icons.merge_type_outlined),
-                        label: const Text('Probar conflicto'),
-                      ),
-                    ],
-                  ),
+                        FilledButton.tonalIcon(
+                          onPressed: _syncing ? null : _pullRemote,
+                          icon: const Icon(Icons.cloud_download_outlined),
+                          label: Text(
+                            _syncing
+                                ? 'Sincronizando...'
+                                : 'Descargar cambios',
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _showConflictDemo,
+                          icon: const Icon(Icons.merge_type_outlined),
+                          label: const Text('Probar conflicto'),
+                        ),
+                      ],
+                    )
+                  else
+                    const Text(
+                      'La web trabaja directo con el servidor. La subida y descarga de datos locales solo esta disponible en Android.',
+                    ),
                 ],
                 if (_message != null) ...[
                   const SizedBox(height: 8),
@@ -612,7 +626,8 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
     }
   }
 
-  Future<void> _bootstrapLocal() async {
+  Future<void> _bootstrapLocal({bool force = false}) async {
+    var offerForce = false;
     setState(() {
       _syncing = true;
       _error = null;
@@ -624,18 +639,48 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
         setState(() => _error = 'La sincronizacion requiere plan Premium.');
         return;
       }
-      final result = await widget.syncApi.bootstrapLocal();
+      final result = await widget.syncApi.bootstrapLocal(force: force);
+      offerForce = isAndroidApp && !force && result.conflictCount > 0;
+      final conflictNote = offerForce
+          ? ' Algunos registros no se reemplazaron porque el servidor tenia cambios mas recientes.'
+          : '';
       setState(() {
         _message =
-            'Bootstrap listo. Servicios: ${result.importedServices} nuevos, '
+            '${force ? 'Subida forzada lista' : 'Bootstrap listo'}. '
+            'Servicios: ${result.importedServices} nuevos, '
             '${result.updatedServices} actualizados. Pagos: '
             '${result.importedPayments} nuevos, ${result.updatedPayments} actualizados, '
-            '${result.skippedPayments} omitidos. Conflictos: ${result.conflictCount}.';
+            '${result.skippedPayments} omitidos. Conflictos: ${result.conflictCount}.'
+            '$conflictNote';
       });
     } catch (error) {
       setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _syncing = false);
+    }
+    if (offerForce && mounted) {
+      final forceUpload = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Conflictos detectados'),
+          content: const Text(
+            'El servidor conserva registros mas recientes. Si el celular tiene la informacion correcta, puedes reemplazarlos con los datos locales.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Conservar servidor'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Usar celular'),
+            ),
+          ],
+        ),
+      );
+      if (forceUpload == true && mounted) {
+        await _bootstrapLocal(force: true);
+      }
     }
   }
 

@@ -17,13 +17,14 @@ class SyncApi {
     return SyncStatus.fromJson(data);
   }
 
-  Future<SyncBootstrapResult> bootstrapLocal() async {
+  Future<SyncBootstrapResult> bootstrapLocal({bool force = false}) async {
     final snapshot = await _localDatabase.exportSyncSnapshot();
     final data =
         await _apiClient.postJson('/sync/bootstrap', {
               'device_id': snapshot.deviceId,
               'platform': 'android',
               'app_schema_version': snapshot.schemaVersion,
+              'force': force,
               'services': snapshot.services,
               'payments': snapshot.payments,
             })

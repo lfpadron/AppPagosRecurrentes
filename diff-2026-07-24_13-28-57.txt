@@ -1,0 +1,384 @@
+diff --git a/.gitignore b/.gitignore
+index 868a8f9..481755a 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,4 +1,5 @@
+ .env
++android_build.env
+ .venv/
+ __pycache__/
+ .pytest_cache/
+@@ -9,6 +10,8 @@ mobile/build/
+ mobile/.flutter-plugins
+ mobile/.flutter-plugins-dependencies
+ 
++dist/
++
+ *.log
+ *.tmp
+ .DS_Store
+diff --git a/app/schemas/sync.py b/app/schemas/sync.py
+index c6a0458..482f79c 100644
+--- a/app/schemas/sync.py
++++ b/app/schemas/sync.py
+@@ -85,6 +85,7 @@ class SyncBootstrapRequest(BaseModel):
+     device_id: str = Field(min_length=1, max_length=160)
+     platform: str = Field(default="android", max_length=32)
+     app_schema_version: int | None = None
++    force: bool = False
+     services: list[SyncServicePayload] = Field(default_factory=list)
+     payments: list[SyncPaymentPayload] = Field(default_factory=list)
+ 
+diff --git a/app/services/payment_generation.py b/app/services/payment_generation.py
+index 150b321..cff10eb 100644
+--- a/app/services/payment_generation.py
++++ b/app/services/payment_generation.py
+@@ -201,8 +201,8 @@ def refresh_payment_status(payment: PaymentInstance, today: date | None = None)
+         now = utc_now()
+         payment.status = next_status
+         payment.updated_at = now
+-        payment.last_modified_at = now
+-        payment.last_modified_platform = "server"
++        # Calendar-derived status changes should not win sync conflicts over
++        # explicit user edits made on Android or web.
+         return True
+     return False
+ 
+diff --git a/app/services/sync.py b/app/services/sync.py
+index 17f8f05..e95289e 100644
+--- a/app/services/sync.py
++++ b/app/services/sync.py
+@@ -38,6 +38,7 @@ def bootstrap_from_device(
+             session,
+             user_id=user_id,
+             device_id=payload.device_id,
++            force=payload.force,
+             payload=service_payload,
+         )
+         if service is not None:
+@@ -57,6 +58,7 @@ def bootstrap_from_device(
+             user_id=user_id,
+             device_id=payload.device_id,
+             service_id_map=service_id_map,
++            force=payload.force,
+             payload=payment_payload,
+         )
+         if payment is not None:
+@@ -123,6 +125,7 @@ def _upsert_service(
+     *,
+     user_id: UUID,
+     device_id: str,
++    force: bool,
+     payload: SyncServicePayload,
+ ) -> tuple[ServiceAccount | None, str, SyncConflict | None]:
+     server_id = _server_id_for_local(
+@@ -152,7 +155,7 @@ def _upsert_service(
+         )
+         return service, "created", None
+ 
+-    if _server_is_newer(service.last_modified_at, payload.last_modified_at):
++    if not force and _server_is_newer(service.last_modified_at, payload.last_modified_at):
+         _remember_mapping(
+             session,
+             user_id=user_id,
+@@ -186,6 +189,7 @@ def _upsert_payment(
+     user_id: UUID,
+     device_id: str,
+     service_id_map: dict[str, str],
++    force: bool,
+     payload: SyncPaymentPayload,
+ ) -> tuple[PaymentInstance | None, str, SyncConflict | None]:
+     server_id = _server_id_for_local(
+@@ -226,7 +230,7 @@ def _upsert_payment(
+         )
+         return payment, "created", None
+ 
+-    if _server_is_newer(payment.last_modified_at, payload.last_modified_at):
++    if not force and _server_is_newer(payment.last_modified_at, payload.last_modified_at):
+         _remember_mapping(
+             session,
+             user_id=user_id,
+diff --git a/app/tests/test_payment_generation.py b/app/tests/test_payment_generation.py
+index c882204..5779309 100644
+--- a/app/tests/test_payment_generation.py
++++ b/app/tests/test_payment_generation.py
+@@ -18,7 +18,7 @@ from app.api.routes.calendar import get_calendar
+ from app.api.routes.payments import list_payments, update_payment
+ from app.api.routes.reports import estimated_summary, paid_summary
+ from app.schemas.payments import PaymentUpdate
+-from app.services.payment_generation import generate_payments_for_service
++from app.services.payment_generation import generate_payments_for_service, refresh_payment_status
+ from app.services.payments import (
+     cancel_payment,
+     create_one_time_payment,
+@@ -302,6 +302,34 @@ def test_patch_payment_marks_server_modified_for_sync(session: Session) -> None:
+     assert updated.last_modified_device_id is None
+ 
+ 
++def test_refresh_status_does_not_mark_server_modified_for_sync(session: Session) -> None:
++    previous_modified_at = datetime(2026, 1, 1)
++    payment = PaymentInstance(
++        user_id=USER_ID,
++        payment_type=PaymentType.one_time,
++        status=PaymentStatus.future,
++        object_name_snapshot="Casa",
++        service_name_snapshot="Extra",
++        provider_name_snapshot="Proveedor",
++        service_number_snapshot="",
++        due_date=date(2026, 1, 1),
++        estimated_amount=Decimal("50.00"),
++        last_modified_at=previous_modified_at,
++        last_modified_platform="android",
++        last_modified_device_id="device-android",
++    )
++    session.add(payment)
++    session.flush()
++
++    changed = refresh_payment_status(payment, today=date(2026, 1, 2))
++
++    assert changed is True
++    assert payment.status == PaymentStatus.overdue
++    assert payment.last_modified_at == previous_modified_at
++    assert payment.last_modified_platform == "android"
++    assert payment.last_modified_device_id == "device-android"
++
++
+ def test_cancelled_payments_are_hidden_from_search_and_calendar(session: Session) -> None:
+     payment = create_one_time_payment(
+         session,
+diff --git a/app/tests/test_sync_bootstrap.py b/app/tests/test_sync_bootstrap.py
+index be12e01..87b74e3 100644
+--- a/app/tests/test_sync_bootstrap.py
++++ b/app/tests/test_sync_bootstrap.py
+@@ -4,6 +4,7 @@ from uuid import UUID
+ 
+ from sqlmodel import Session, select
+ 
++from app.models.enums import PaymentStatus
+ from app.models.payment_instance import PaymentInstance
+ from app.models.service_account import ServiceAccount
+ from app.schemas.sync import SyncBootstrapRequest, SyncPaymentPayload, SyncServicePayload
+@@ -49,6 +50,63 @@ def test_bootstrap_is_idempotent_for_same_device_and_local_ids(session: Session)
+     assert second.updated_payments == 1
+ 
+ 
++def test_bootstrap_reports_conflict_when_server_is_newer(session: Session) -> None:
++    payload = _bootstrap_payload()
++    first = bootstrap_from_device(session, user_id=USER_ID, payload=payload)
++    service = session.get(ServiceAccount, UUID(first.service_id_map["local-service-1"]))
++    payment = session.get(PaymentInstance, UUID(first.payment_id_map["local-payment-1"]))
++    assert service is not None
++    assert payment is not None
++
++    server_modified_at = datetime(2026, 7, 7, 12, 0, tzinfo=timezone.utc)
++    service.provider_name = "Proveedor web"
++    service.last_modified_at = server_modified_at
++    payment.status = PaymentStatus.overdue
++    payment.last_modified_at = server_modified_at
++    session.add(service)
++    session.add(payment)
++    session.commit()
++
++    result = bootstrap_from_device(session, user_id=USER_ID, payload=_bootstrap_payload())
++    session.refresh(service)
++    session.refresh(payment)
++
++    assert len(result.conflicts) == 2
++    assert {conflict.entity_type for conflict in result.conflicts} == {"service", "payment"}
++    assert service.provider_name == "Proveedor web"
++    assert payment.status == PaymentStatus.overdue
++
++
++def test_bootstrap_force_overwrites_server_newer_records(session: Session) -> None:
++    payload = _bootstrap_payload()
++    first = bootstrap_from_device(session, user_id=USER_ID, payload=payload)
++    service = session.get(ServiceAccount, UUID(first.service_id_map["local-service-1"]))
++    payment = session.get(PaymentInstance, UUID(first.payment_id_map["local-payment-1"]))
++    assert service is not None
++    assert payment is not None
++
++    server_modified_at = datetime(2026, 7, 7, 12, 0, tzinfo=timezone.utc)
++    service.provider_name = "Proveedor web"
++    service.last_modified_at = server_modified_at
++    payment.status = PaymentStatus.overdue
++    payment.last_modified_at = server_modified_at
++    session.add(service)
++    session.add(payment)
++    session.commit()
++
++    forced_payload = _bootstrap_payload()
++    forced_payload.force = True
++    result = bootstrap_from_device(session, user_id=USER_ID, payload=forced_payload)
++    session.refresh(service)
++    session.refresh(payment)
++
++    assert result.conflicts == []
++    assert result.updated_services == 1
++    assert result.updated_payments == 1
++    assert service.provider_name == "proveedor"
++    assert payment.status == PaymentStatus.paid
++
++
+ def _bootstrap_payload() -> SyncBootstrapRequest:
+     modified_at = datetime(2026, 7, 6, 12, 0, tzinfo=timezone.utc)
+     return SyncBootstrapRequest(
+diff --git a/mobile/lib/features/settings/presentation/settings_page.dart b/mobile/lib/features/settings/presentation/settings_page.dart
+index 918d8ee..e2eb9c3 100644
+--- a/mobile/lib/features/settings/presentation/settings_page.dart
++++ b/mobile/lib/features/settings/presentation/settings_page.dart
+@@ -522,33 +522,47 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
+                 else ...[
+                   Text('Sesion: ${auth.userEmail ?? '-'}'),
+                   const SizedBox(height: 8),
+-                  Wrap(
+-                    spacing: 8,
+-                    runSpacing: 8,
+-                    children: [
+-                      FilledButton.icon(
+-                        onPressed: _syncing ? null : _bootstrapLocal,
+-                        icon: const Icon(Icons.cloud_upload_outlined),
+-                        label: Text(
+-                          _syncing ? 'Sincronizando...' : 'Subir datos locales',
++                  if (isAndroidApp)
++                    Wrap(
++                      spacing: 8,
++                      runSpacing: 8,
++                      children: [
++                        FilledButton.icon(
++                          onPressed: _syncing ? null : _bootstrapLocal,
++                          icon: const Icon(Icons.cloud_upload_outlined),
++                          label: Text(
++                            _syncing
++                                ? 'Sincronizando...'
++                                : 'Subir datos locales',
++                          ),
+                         ),
+-                      ),
+-                      FilledButton.tonalIcon(
+-                        onPressed: _syncing ? null : _pullRemote,
+-                        icon: const Icon(Icons.cloud_download_outlined),
+-                        label: Text(
+-                          _syncing
+-                              ? 'Sincronizando...'
+-                              : 'Descargar cambios',
++                        OutlinedButton.icon(
++                          onPressed: _syncing
++                              ? null
++                              : () => _bootstrapLocal(force: true),
++                          icon: const Icon(Icons.priority_high_outlined),
++                          label: const Text('Forzar subida'),
+                         ),
+-                      ),
+-                      OutlinedButton.icon(
+-                        onPressed: _showConflictDemo,
+-                        icon: const Icon(Icons.merge_type_outlined),
+-                        label: const Text('Probar conflicto'),
+-                      ),
+-                    ],
+-                  ),
++                        FilledButton.tonalIcon(
++                          onPressed: _syncing ? null : _pullRemote,
++                          icon: const Icon(Icons.cloud_download_outlined),
++                          label: Text(
++                            _syncing
++                                ? 'Sincronizando...'
++                                : 'Descargar cambios',
++                          ),
++                        ),
++                        OutlinedButton.icon(
++                          onPressed: _showConflictDemo,
++                          icon: const Icon(Icons.merge_type_outlined),
++                          label: const Text('Probar conflicto'),
++                        ),
++                      ],
++                    )
++                  else
++                    const Text(
++                      'La web trabaja directo con el servidor. La subida y descarga de datos locales solo esta disponible en Android.',
++                    ),
+                 ],
+                 if (_message != null) ...[
+                   const SizedBox(height: 8),
+@@ -612,7 +626,8 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
+     }
+   }
+ 
+-  Future<void> _bootstrapLocal() async {
++  Future<void> _bootstrapLocal({bool force = false}) async {
++    var offerForce = false;
+     setState(() {
+       _syncing = true;
+       _error = null;
+@@ -624,19 +639,49 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
+         setState(() => _error = 'La sincronizacion requiere plan Premium.');
+         return;
+       }
+-      final result = await widget.syncApi.bootstrapLocal();
++      final result = await widget.syncApi.bootstrapLocal(force: force);
++      offerForce = isAndroidApp && !force && result.conflictCount > 0;
++      final conflictNote = offerForce
++          ? ' Algunos registros no se reemplazaron porque el servidor tenia cambios mas recientes.'
++          : '';
+       setState(() {
+         _message =
+-            'Bootstrap listo. Servicios: ${result.importedServices} nuevos, '
++            '${force ? 'Subida forzada lista' : 'Bootstrap listo'}. '
++            'Servicios: ${result.importedServices} nuevos, '
+             '${result.updatedServices} actualizados. Pagos: '
+             '${result.importedPayments} nuevos, ${result.updatedPayments} actualizados, '
+-            '${result.skippedPayments} omitidos. Conflictos: ${result.conflictCount}.';
++            '${result.skippedPayments} omitidos. Conflictos: ${result.conflictCount}.'
++            '$conflictNote';
+       });
+     } catch (error) {
+       setState(() => _error = error.toString());
+     } finally {
+       if (mounted) setState(() => _syncing = false);
+     }
++    if (offerForce && mounted) {
++      final forceUpload = await showDialog<bool>(
++        context: context,
++        builder: (context) => AlertDialog(
++          title: const Text('Conflictos detectados'),
++          content: const Text(
++            'El servidor conserva registros mas recientes. Si el celular tiene la informacion correcta, puedes reemplazarlos con los datos locales.',
++          ),
++          actions: [
++            TextButton(
++              onPressed: () => Navigator.of(context).pop(false),
++              child: const Text('Conservar servidor'),
++            ),
++            FilledButton(
++              onPressed: () => Navigator.of(context).pop(true),
++              child: const Text('Usar celular'),
++            ),
++          ],
++        ),
++      );
++      if (forceUpload == true && mounted) {
++        await _bootstrapLocal(force: true);
++      }
++    }
+   }
+ 
+   Future<void> _pullRemote() async {
+diff --git a/mobile/lib/features/sync/data/sync_api.dart b/mobile/lib/features/sync/data/sync_api.dart
+index b2dc12e..933d6da 100644
+--- a/mobile/lib/features/sync/data/sync_api.dart
++++ b/mobile/lib/features/sync/data/sync_api.dart
+@@ -17,13 +17,14 @@ class SyncApi {
+     return SyncStatus.fromJson(data);
+   }
+ 
+-  Future<SyncBootstrapResult> bootstrapLocal() async {
++  Future<SyncBootstrapResult> bootstrapLocal({bool force = false}) async {
+     final snapshot = await _localDatabase.exportSyncSnapshot();
+     final data =
+         await _apiClient.postJson('/sync/bootstrap', {
+               'device_id': snapshot.deviceId,
+               'platform': 'android',
+               'app_schema_version': snapshot.schemaVersion,
++              'force': force,
+               'services': snapshot.services,
+               'payments': snapshot.payments,
+             })
