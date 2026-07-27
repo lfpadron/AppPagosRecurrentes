@@ -17,6 +17,7 @@ from app.schemas.services import ServiceAccountRead
 from app.schemas.sync import (
     SyncBootstrapRequest,
     SyncBootstrapResponse,
+    SyncDeviceStatus,
     SyncPullResponse,
     SyncStatusResponse,
 )
@@ -31,13 +32,29 @@ def sync_status(
     session: Session = Depends(get_session),
     user: User = Depends(get_current_user),
 ) -> SyncStatusResponse:
+    devices = session.exec(
+        select(SyncDevice)
+        .where(SyncDevice.user_id == user.id)
+        .order_by(SyncDevice.updated_at.desc())
+    ).all()
     return SyncStatusResponse(
         user_id=user.id,
         is_premium=is_user_premium(session, user),
         server_time=utc_now(),
         service_count=_count(session, ServiceAccount, user.id),
         payment_count=_count(session, PaymentInstance, user.id),
-        device_count=_count(session, SyncDevice, user.id),
+        device_count=len(devices),
+        devices=[
+            SyncDeviceStatus(
+                device_id=device.device_id,
+                platform=device.platform,
+                app_schema_version=device.app_schema_version,
+                last_seen_at=device.last_seen_at,
+                last_bootstrap_at=device.last_bootstrap_at,
+                updated_at=device.updated_at,
+            )
+            for device in devices
+        ],
     )
 
 

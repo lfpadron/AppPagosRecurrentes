@@ -4,9 +4,12 @@ from uuid import UUID
 
 from sqlmodel import Session, select
 
+from app.api.routes.sync import sync_status
 from app.models.enums import PaymentStatus
 from app.models.payment_instance import PaymentInstance
 from app.models.service_account import ServiceAccount
+from app.models.sync_device import SyncDevice
+from app.models.user import User
 from app.schemas.sync import SyncBootstrapRequest, SyncPaymentPayload, SyncServicePayload
 from app.services.sync import bootstrap_from_device
 
@@ -105,6 +108,31 @@ def test_bootstrap_force_overwrites_server_newer_records(session: Session) -> No
     assert result.updated_payments == 1
     assert service.provider_name == "proveedor"
     assert payment.status == PaymentStatus.paid
+
+
+def test_sync_status_exposes_server_devices(session: Session) -> None:
+    user = session.get(User, USER_ID)
+    assert user is not None
+    bootstrap_at = datetime(2026, 7, 25, 9, 30, tzinfo=timezone.utc)
+    session.add(
+        SyncDevice(
+            user_id=USER_ID,
+            device_id="device-android-test",
+            platform="android",
+            app_schema_version=3,
+            last_seen_at=bootstrap_at,
+            last_bootstrap_at=bootstrap_at,
+            updated_at=bootstrap_at,
+        )
+    )
+    session.commit()
+
+    status = sync_status(session=session, user=user)
+
+    assert status.device_count == 1
+    assert len(status.devices) == 1
+    assert status.devices[0].device_id == "device-android-test"
+    assert status.devices[0].last_bootstrap_at == bootstrap_at.replace(tzinfo=None)
 
 
 def _bootstrap_payload() -> SyncBootstrapRequest:

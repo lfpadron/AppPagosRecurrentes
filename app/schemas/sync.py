@@ -14,6 +14,15 @@ from app.models.enums import (
 )
 
 
+class SyncDeviceStatus(BaseModel):
+    device_id: str
+    platform: str
+    app_schema_version: int | None
+    last_seen_at: datetime
+    last_bootstrap_at: datetime | None
+    updated_at: datetime
+
+
 class SyncStatusResponse(BaseModel):
     user_id: UUID
     is_premium: bool
@@ -21,6 +30,7 @@ class SyncStatusResponse(BaseModel):
     service_count: int
     payment_count: int
     device_count: int
+    devices: list[SyncDeviceStatus] = Field(default_factory=list)
 
 
 class SyncServicePayload(BaseModel):

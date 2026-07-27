@@ -1,0 +1,463 @@
+diff --git a/app/api/routes/sync.py b/app/api/routes/sync.py
+index 79584b1..c3e413b 100644
+--- a/app/api/routes/sync.py
++++ b/app/api/routes/sync.py
+@@ -17,6 +17,7 @@ from app.schemas.services import ServiceAccountRead
+ from app.schemas.sync import (
+     SyncBootstrapRequest,
+     SyncBootstrapResponse,
++    SyncDeviceStatus,
+     SyncPullResponse,
+     SyncStatusResponse,
+ )
+@@ -31,13 +32,29 @@ def sync_status(
+     session: Session = Depends(get_session),
+     user: User = Depends(get_current_user),
+ ) -> SyncStatusResponse:
++    devices = session.exec(
++        select(SyncDevice)
++        .where(SyncDevice.user_id == user.id)
++        .order_by(SyncDevice.updated_at.desc())
++    ).all()
+     return SyncStatusResponse(
+         user_id=user.id,
+         is_premium=is_user_premium(session, user),
+         server_time=utc_now(),
+         service_count=_count(session, ServiceAccount, user.id),
+         payment_count=_count(session, PaymentInstance, user.id),
+-        device_count=_count(session, SyncDevice, user.id),
++        device_count=len(devices),
++        devices=[
++            SyncDeviceStatus(
++                device_id=device.device_id,
++                platform=device.platform,
++                app_schema_version=device.app_schema_version,
++                last_seen_at=device.last_seen_at,
++                last_bootstrap_at=device.last_bootstrap_at,
++                updated_at=device.updated_at,
++            )
++            for device in devices
++        ],
+     )
+ 
+ 
+diff --git a/app/schemas/sync.py b/app/schemas/sync.py
+index 482f79c..7fc8269 100644
+--- a/app/schemas/sync.py
++++ b/app/schemas/sync.py
+@@ -14,6 +14,15 @@ from app.models.enums import (
+ )
+ 
+ 
++class SyncDeviceStatus(BaseModel):
++    device_id: str
++    platform: str
++    app_schema_version: int | None
++    last_seen_at: datetime
++    last_bootstrap_at: datetime | None
++    updated_at: datetime
++
++
+ class SyncStatusResponse(BaseModel):
+     user_id: UUID
+     is_premium: bool
+@@ -21,6 +30,7 @@ class SyncStatusResponse(BaseModel):
+     service_count: int
+     payment_count: int
+     device_count: int
++    devices: list[SyncDeviceStatus] = Field(default_factory=list)
+ 
+ 
+ class SyncServicePayload(BaseModel):
+diff --git a/app/tests/test_sync_bootstrap.py b/app/tests/test_sync_bootstrap.py
+index 87b74e3..52d9883 100644
+--- a/app/tests/test_sync_bootstrap.py
++++ b/app/tests/test_sync_bootstrap.py
+@@ -4,9 +4,12 @@ from uuid import UUID
+ 
+ from sqlmodel import Session, select
+ 
++from app.api.routes.sync import sync_status
+ from app.models.enums import PaymentStatus
+ from app.models.payment_instance import PaymentInstance
+ from app.models.service_account import ServiceAccount
++from app.models.sync_device import SyncDevice
++from app.models.user import User
+ from app.schemas.sync import SyncBootstrapRequest, SyncPaymentPayload, SyncServicePayload
+ from app.services.sync import bootstrap_from_device
+ 
+@@ -107,6 +110,31 @@ def test_bootstrap_force_overwrites_server_newer_records(session: Session) -> No
+     assert payment.status == PaymentStatus.paid
+ 
+ 
++def test_sync_status_exposes_server_devices(session: Session) -> None:
++    user = session.get(User, USER_ID)
++    assert user is not None
++    bootstrap_at = datetime(2026, 7, 25, 9, 30, tzinfo=timezone.utc)
++    session.add(
++        SyncDevice(
++            user_id=USER_ID,
++            device_id="device-android-test",
++            platform="android",
++            app_schema_version=3,
++            last_seen_at=bootstrap_at,
++            last_bootstrap_at=bootstrap_at,
++            updated_at=bootstrap_at,
++        )
++    )
++    session.commit()
++
++    status = sync_status(session=session, user=user)
++
++    assert status.device_count == 1
++    assert len(status.devices) == 1
++    assert status.devices[0].device_id == "device-android-test"
++    assert status.devices[0].last_bootstrap_at == bootstrap_at.replace(tzinfo=None)
++
++
+ def _bootstrap_payload() -> SyncBootstrapRequest:
+     modified_at = datetime(2026, 7, 6, 12, 0, tzinfo=timezone.utc)
+     return SyncBootstrapRequest(
+diff --git a/deploy/deploy_web.ps1 b/deploy/deploy_web.ps1
+index d365813..b2271d1 100644
+--- a/deploy/deploy_web.ps1
++++ b/deploy/deploy_web.ps1
+@@ -12,20 +12,38 @@ $ErrorActionPreference = "Stop"
+ $RootDir = Resolve-Path (Join-Path $PSScriptRoot "..")
+ $MobileDir = Join-Path $RootDir "mobile"
+ $BuildDir = Join-Path $MobileDir "build\web"
++$DeployStamp = Get-Date -Format "yyyyMMdd_HHmmss"
++$RemoteTarget = "${User}@${HostName}"
++
++function Invoke-CheckedCommand {
++  param(
++    [Parameter(Mandatory = $true)]
++    [string]$FilePath,
++    [Parameter(Mandatory = $true)]
++    [string[]]$ArgumentList
++  )
++
++  & $FilePath @ArgumentList
++  if ($LASTEXITCODE -ne 0) {
++    throw "$FilePath fallo con codigo $LASTEXITCODE"
++  }
++}
+ 
+ Write-Host ""
+-Write-Host "[1/3] Construyendo Flutter Web..."
++Write-Host "[1/3] Construyendo Flutter Web sin cache PWA..."
+ Push-Location $MobileDir
+ try {
+-  flutter clean
+-  flutter pub get
++  Invoke-CheckedCommand -FilePath "flutter" -ArgumentList @("clean")
++  Invoke-CheckedCommand -FilePath "flutter" -ArgumentList @("pub", "get")
+   $buildArgs = @(
+     "build",
+     "web",
+     "--release",
+     "--no-wasm-dry-run",
++    "--pwa-strategy=none",
+     "--dart-define=API_BASE_URL=$ApiBaseUrl",
+-    "--dart-define=DATA_MODE=api"
++    "--dart-define=DATA_MODE=api",
++    "--dart-define=APP_BUILD_STAMP=$DeployStamp"
+   )
+   if ($SupabaseUrl -ne "") {
+     $buildArgs += "--dart-define=SUPABASE_URL=$SupabaseUrl"
+@@ -33,7 +51,7 @@ try {
+   if ($SupabaseAnonKey -ne "") {
+     $buildArgs += "--dart-define=SUPABASE_ANON_KEY=$SupabaseAnonKey"
+   }
+-  flutter @buildArgs
++  Invoke-CheckedCommand -FilePath "flutter" -ArgumentList $buildArgs
+ } finally {
+   Pop-Location
+ }
+@@ -42,16 +60,27 @@ if (-not (Test-Path $BuildDir)) {
+   throw "No existe $BuildDir"
+ }
+ 
++$VersionFile = Join-Path $BuildDir "deploy-version.txt"
++@(
++  "app=pagos-recurrentes-web"
++  "build_stamp=$DeployStamp"
++  "built_at_local=$((Get-Date).ToString("yyyy-MM-dd HH:mm:ss"))"
++  "api_base_url=$ApiBaseUrl"
++  "pwa_strategy=none"
++) | Set-Content -Path $VersionFile -Encoding UTF8
++
+ Write-Host ""
+-Write-Host "[2/3] Preparando directorio remoto y subiendo build a ${User}@${HostName}:$RemotePath..."
++Write-Host "[2/3] Preparando directorio remoto y subiendo build a ${RemoteTarget}:$RemotePath..."
+ $RemotePrepCommand = "case '$RemotePath' in /var/www/*) mkdir -p '$RemotePath' && find '$RemotePath' -mindepth 1 -maxdepth 1 -exec rm -rf {} \; ;; *) echo 'RemotePath no permitido: $RemotePath' >&2; exit 1 ;; esac"
+-ssh -i $SshKey "${User}@${HostName}" $RemotePrepCommand
+-scp -i $SshKey -r "$BuildDir\." "${User}@${HostName}:$RemotePath/"
++Invoke-CheckedCommand -FilePath "ssh" -ArgumentList @("-i", $SshKey, $RemoteTarget, $RemotePrepCommand)
++Invoke-CheckedCommand -FilePath "scp" -ArgumentList @("-i", $SshKey, "-r", "$BuildDir\.", "${RemoteTarget}:$RemotePath/")
+ 
+ Write-Host ""
+ Write-Host "[3/3] Ajustando permisos y recargando Caddy..."
+ $RemoteCommand = "chown -R caddy:caddy $RemotePath && find $RemotePath -type d -exec chmod 755 {} \; && find $RemotePath -type f -exec chmod 644 {} \; && systemctl reload caddy"
+-ssh -i $SshKey "${User}@${HostName}" $RemoteCommand
++Invoke-CheckedCommand -FilePath "ssh" -ArgumentList @("-i", $SshKey, $RemoteTarget, $RemoteCommand)
+ 
+ Write-Host ""
+ Write-Host "Web app publicada en https://app.pagos-recurrentes.com"
++Write-Host "Version publicada:"
++Invoke-CheckedCommand -FilePath "ssh" -ArgumentList @("-i", $SshKey, $RemoteTarget, "cat '$RemotePath/deploy-version.txt'")
+diff --git a/mobile/lib/features/settings/presentation/settings_page.dart b/mobile/lib/features/settings/presentation/settings_page.dart
+index e2eb9c3..55172a6 100644
+--- a/mobile/lib/features/settings/presentation/settings_page.dart
++++ b/mobile/lib/features/settings/presentation/settings_page.dart
+@@ -476,35 +476,12 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
+                   style: Theme.of(context).textTheme.titleLarge,
+                 ),
+                 const SizedBox(height: 12),
+-                FutureBuilder<String>(
+-                  future: widget.localDatabase.storedDeviceId(),
+-                  builder: (context, snapshot) =>
+-                      Text('Dispositivo: ${snapshot.data ?? '-'}'),
+-                ),
+-                FutureBuilder<int>(
+-                  future: widget.localDatabase.storedSchemaVersion(),
+-                  builder: (context, snapshot) => Text(
+-                    'Esquema local: ${snapshot.data ?? LocalAppDatabase.currentSchemaVersion}',
+-                  ),
+-                ),
+-                FutureBuilder<DateTime?>(
+-                  future: widget.localDatabase.storedLastBootstrapAt(),
+-                  builder: (context, snapshot) => Text(
+-                    'Ultimo bootstrap: ${snapshot.data == null ? '-' : formatDateTime(snapshot.data!)}',
+-                  ),
+-                ),
+-                FutureBuilder<DateTime?>(
+-                  future: widget.localDatabase.storedLastPullAt(),
+-                  builder: (context, snapshot) => Text(
+-                    'Ultima descarga: ${snapshot.data == null ? '-' : formatDateTime(snapshot.data!)}',
+-                  ),
+-                ),
+-                FutureBuilder<DateTime?>(
+-                  future: widget.localDatabase.storedLastSyncAt(),
+-                  builder: (context, snapshot) => Text(
+-                    'Ultimo sync: ${snapshot.data == null ? '-' : formatDateTime(snapshot.data!)}',
+-                  ),
+-                ),
++                if (isAndroidApp)
++                  _LocalSyncMetadata(localDatabase: widget.localDatabase)
++                else if (auth.isSignedIn)
++                  _ServerSyncMetadata(syncApi: widget.syncApi)
++                else
++                  const Text('Modo web: datos directos del servidor.'),
+                 const SizedBox(height: 12),
+                 if (!AppConfig.supabaseAuthEnabled)
+                   const Text(
+@@ -643,6 +620,8 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
+       offerForce = isAndroidApp && !force && result.conflictCount > 0;
+       final conflictNote = offerForce
+           ? ' Algunos registros no se reemplazaron porque el servidor tenia cambios mas recientes.'
++          : force && result.conflictCount > 0
++          ? ' La subida forzada devolvio conflictos; verifica que el backend desplegado tenga la version mas reciente.'
+           : '';
+       setState(() {
+         _message =
+@@ -735,6 +714,131 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
+   }
+ }
+ 
++class _LocalSyncMetadata extends StatelessWidget {
++  const _LocalSyncMetadata({required this.localDatabase});
++
++  final LocalAppDatabase localDatabase;
++
++  @override
++  Widget build(BuildContext context) {
++    return Column(
++      crossAxisAlignment: CrossAxisAlignment.start,
++      children: [
++        FutureBuilder<String>(
++          future: localDatabase.storedDeviceId(),
++          builder: (context, snapshot) =>
++              Text('Dispositivo: ${snapshot.data ?? '-'}'),
++        ),
++        FutureBuilder<int>(
++          future: localDatabase.storedSchemaVersion(),
++          builder: (context, snapshot) => Text(
++            'Esquema local: ${snapshot.data ?? LocalAppDatabase.currentSchemaVersion}',
++          ),
++        ),
++        FutureBuilder<DateTime?>(
++          future: localDatabase.storedLastBootstrapAt(),
++          builder: (context, snapshot) => Text(
++            'Ultimo bootstrap: ${snapshot.data == null ? '-' : formatDateTime(snapshot.data!)}',
++          ),
++        ),
++        FutureBuilder<DateTime?>(
++          future: localDatabase.storedLastPullAt(),
++          builder: (context, snapshot) => Text(
++            'Ultima descarga: ${snapshot.data == null ? '-' : formatDateTime(snapshot.data!)}',
++          ),
++        ),
++        FutureBuilder<DateTime?>(
++          future: localDatabase.storedLastSyncAt(),
++          builder: (context, snapshot) => Text(
++            'Ultimo sync: ${snapshot.data == null ? '-' : formatDateTime(snapshot.data!)}',
++          ),
++        ),
++      ],
++    );
++  }
++}
++
++class _ServerSyncMetadata extends StatefulWidget {
++  const _ServerSyncMetadata({required this.syncApi});
++
++  final SyncApi syncApi;
++
++  @override
++  State<_ServerSyncMetadata> createState() => _ServerSyncMetadataState();
++}
++
++class _ServerSyncMetadataState extends State<_ServerSyncMetadata> {
++  late Future<SyncStatus> _future;
++
++  @override
++  void initState() {
++    super.initState();
++    _future = widget.syncApi.status();
++  }
++
++  void _refresh() {
++    setState(() {
++      _future = widget.syncApi.status();
++    });
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    return FutureBuilder<SyncStatus>(
++      future: _future,
++      builder: (context, snapshot) {
++        if (snapshot.connectionState == ConnectionState.waiting) {
++          return const Text('Consultando estado del servidor...');
++        }
++        if (snapshot.hasError) {
++          return Column(
++            crossAxisAlignment: CrossAxisAlignment.start,
++            children: [
++              Text('No se pudo consultar el servidor: ${snapshot.error}'),
++              const SizedBox(height: 8),
++              OutlinedButton.icon(
++                onPressed: _refresh,
++                icon: const Icon(Icons.refresh_outlined),
++                label: const Text('Reintentar'),
++              ),
++            ],
++          );
++        }
++
++        final status = snapshot.data!;
++        final devices = status.devices;
++        return Column(
++          crossAxisAlignment: CrossAxisAlignment.start,
++          children: [
++            Text('Servidor: ${formatDateTime(status.serverTime)}'),
++            Text('Servicios en servidor: ${status.serviceCount}'),
++            Text('Pagos en servidor: ${status.paymentCount}'),
++            Text('Dispositivos registrados: ${status.deviceCount}'),
++            if (devices.isNotEmpty) ...[
++              const SizedBox(height: 8),
++              for (final device in devices.take(4))
++                Padding(
++                  padding: const EdgeInsets.only(bottom: 6),
++                  child: Text(
++                    '${device.platform} - ${device.deviceId}\n'
++                    'Bootstrap: ${device.lastBootstrapAt == null ? '-' : formatDateTime(device.lastBootstrapAt!)}; '
++                    'visto: ${formatDateTime(device.lastSeenAt)}',
++                  ),
++                ),
++            ],
++            const SizedBox(height: 8),
++            OutlinedButton.icon(
++              onPressed: _refresh,
++              icon: const Icon(Icons.refresh_outlined),
++              label: const Text('Actualizar estado'),
++            ),
++          ],
++        );
++      },
++    );
++  }
++}
++
+ class _SyncLoginForm extends StatelessWidget {
+   const _SyncLoginForm({
+     required this.emailController,
+diff --git a/mobile/lib/features/sync/data/sync_api.dart b/mobile/lib/features/sync/data/sync_api.dart
+index 933d6da..5963296 100644
+--- a/mobile/lib/features/sync/data/sync_api.dart
++++ b/mobile/lib/features/sync/data/sync_api.dart
+@@ -55,6 +55,7 @@ class SyncStatus {
+     required this.serviceCount,
+     required this.paymentCount,
+     required this.deviceCount,
++    required this.devices,
+   });
+ 
+   final String userId;
+@@ -63,6 +64,7 @@ class SyncStatus {
+   final int serviceCount;
+   final int paymentCount;
+   final int deviceCount;
++  final List<SyncDeviceStatus> devices;
+ 
+   factory SyncStatus.fromJson(Map<String, dynamic> json) {
+     return SyncStatus(
+@@ -72,6 +74,38 @@ class SyncStatus {
+       serviceCount: json['service_count'] as int,
+       paymentCount: json['payment_count'] as int,
+       deviceCount: json['device_count'] as int,
++      devices: _jsonMapList(json['devices'])
++          .map(SyncDeviceStatus.fromJson)
++          .toList(),
++    );
++  }
++}
++
++class SyncDeviceStatus {
++  const SyncDeviceStatus({
++    required this.deviceId,
++    required this.platform,
++    required this.appSchemaVersion,
++    required this.lastSeenAt,
++    required this.lastBootstrapAt,
++    required this.updatedAt,
++  });
++
++  final String deviceId;
++  final String platform;
++  final int? appSchemaVersion;
++  final DateTime lastSeenAt;
++  final DateTime? lastBootstrapAt;
++  final DateTime updatedAt;
++
++  factory SyncDeviceStatus.fromJson(Map<String, dynamic> json) {
++    return SyncDeviceStatus(
++      deviceId: json['device_id'].toString(),
++      platform: json['platform'].toString(),
++      appSchemaVersion: json['app_schema_version'] as int?,
++      lastSeenAt: DateTime.parse(json['last_seen_at'] as String),
++      lastBootstrapAt: _dateTimeOrNull(json['last_bootstrap_at']),
++      updatedAt: DateTime.parse(json['updated_at'] as String),
+     );
+   }
+ }
+@@ -123,3 +157,8 @@ List<Map<String, dynamic>> _jsonMapList(Object? value) {
+       .map((item) => Map<String, dynamic>.from(item))
+       .toList();
+ }
++
++DateTime? _dateTimeOrNull(Object? value) {
++  if (value == null) return null;
++  return DateTime.tryParse(value.toString());
++}

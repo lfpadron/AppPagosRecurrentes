@@ -55,6 +55,7 @@ class SyncStatus {
     required this.serviceCount,
     required this.paymentCount,
     required this.deviceCount,
+    required this.devices,
   });
 
   final String userId;
@@ -63,6 +64,7 @@ class SyncStatus {
   final int serviceCount;
   final int paymentCount;
   final int deviceCount;
+  final List<SyncDeviceStatus> devices;
 
   factory SyncStatus.fromJson(Map<String, dynamic> json) {
     return SyncStatus(
@@ -72,6 +74,38 @@ class SyncStatus {
       serviceCount: json['service_count'] as int,
       paymentCount: json['payment_count'] as int,
       deviceCount: json['device_count'] as int,
+      devices: _jsonMapList(json['devices'])
+          .map(SyncDeviceStatus.fromJson)
+          .toList(),
+    );
+  }
+}
+
+class SyncDeviceStatus {
+  const SyncDeviceStatus({
+    required this.deviceId,
+    required this.platform,
+    required this.appSchemaVersion,
+    required this.lastSeenAt,
+    required this.lastBootstrapAt,
+    required this.updatedAt,
+  });
+
+  final String deviceId;
+  final String platform;
+  final int? appSchemaVersion;
+  final DateTime lastSeenAt;
+  final DateTime? lastBootstrapAt;
+  final DateTime updatedAt;
+
+  factory SyncDeviceStatus.fromJson(Map<String, dynamic> json) {
+    return SyncDeviceStatus(
+      deviceId: json['device_id'].toString(),
+      platform: json['platform'].toString(),
+      appSchemaVersion: json['app_schema_version'] as int?,
+      lastSeenAt: DateTime.parse(json['last_seen_at'] as String),
+      lastBootstrapAt: _dateTimeOrNull(json['last_bootstrap_at']),
+      updatedAt: DateTime.parse(json['updated_at'] as String),
     );
   }
 }
@@ -122,4 +156,9 @@ List<Map<String, dynamic>> _jsonMapList(Object? value) {
       .whereType<Map>()
       .map((item) => Map<String, dynamic>.from(item))
       .toList();
+}
+
+DateTime? _dateTimeOrNull(Object? value) {
+  if (value == null) return null;
+  return DateTime.tryParse(value.toString());
 }

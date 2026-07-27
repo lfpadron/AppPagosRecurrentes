@@ -476,35 +476,12 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 12),
-                FutureBuilder<String>(
-                  future: widget.localDatabase.storedDeviceId(),
-                  builder: (context, snapshot) =>
-                      Text('Dispositivo: ${snapshot.data ?? '-'}'),
-                ),
-                FutureBuilder<int>(
-                  future: widget.localDatabase.storedSchemaVersion(),
-                  builder: (context, snapshot) => Text(
-                    'Esquema local: ${snapshot.data ?? LocalAppDatabase.currentSchemaVersion}',
-                  ),
-                ),
-                FutureBuilder<DateTime?>(
-                  future: widget.localDatabase.storedLastBootstrapAt(),
-                  builder: (context, snapshot) => Text(
-                    'Ultimo bootstrap: ${snapshot.data == null ? '-' : formatDateTime(snapshot.data!)}',
-                  ),
-                ),
-                FutureBuilder<DateTime?>(
-                  future: widget.localDatabase.storedLastPullAt(),
-                  builder: (context, snapshot) => Text(
-                    'Ultima descarga: ${snapshot.data == null ? '-' : formatDateTime(snapshot.data!)}',
-                  ),
-                ),
-                FutureBuilder<DateTime?>(
-                  future: widget.localDatabase.storedLastSyncAt(),
-                  builder: (context, snapshot) => Text(
-                    'Ultimo sync: ${snapshot.data == null ? '-' : formatDateTime(snapshot.data!)}',
-                  ),
-                ),
+                if (isAndroidApp)
+                  _LocalSyncMetadata(localDatabase: widget.localDatabase)
+                else if (auth.isSignedIn)
+                  _ServerSyncMetadata(syncApi: widget.syncApi)
+                else
+                  const Text('Modo web: datos directos del servidor.'),
                 const SizedBox(height: 12),
                 if (!AppConfig.supabaseAuthEnabled)
                   const Text(
@@ -643,6 +620,8 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
       offerForce = isAndroidApp && !force && result.conflictCount > 0;
       final conflictNote = offerForce
           ? ' Algunos registros no se reemplazaron porque el servidor tenia cambios mas recientes.'
+          : force && result.conflictCount > 0
+          ? ' La subida forzada devolvio conflictos; verifica que el backend desplegado tenga la version mas reciente.'
           : '';
       setState(() {
         _message =
@@ -731,6 +710,131 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
           modifiedAt: DateTime.now().subtract(const Duration(minutes: 2)),
         ),
       ),
+    );
+  }
+}
+
+class _LocalSyncMetadata extends StatelessWidget {
+  const _LocalSyncMetadata({required this.localDatabase});
+
+  final LocalAppDatabase localDatabase;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        FutureBuilder<String>(
+          future: localDatabase.storedDeviceId(),
+          builder: (context, snapshot) =>
+              Text('Dispositivo: ${snapshot.data ?? '-'}'),
+        ),
+        FutureBuilder<int>(
+          future: localDatabase.storedSchemaVersion(),
+          builder: (context, snapshot) => Text(
+            'Esquema local: ${snapshot.data ?? LocalAppDatabase.currentSchemaVersion}',
+          ),
+        ),
+        FutureBuilder<DateTime?>(
+          future: localDatabase.storedLastBootstrapAt(),
+          builder: (context, snapshot) => Text(
+            'Ultimo bootstrap: ${snapshot.data == null ? '-' : formatDateTime(snapshot.data!)}',
+          ),
+        ),
+        FutureBuilder<DateTime?>(
+          future: localDatabase.storedLastPullAt(),
+          builder: (context, snapshot) => Text(
+            'Ultima descarga: ${snapshot.data == null ? '-' : formatDateTime(snapshot.data!)}',
+          ),
+        ),
+        FutureBuilder<DateTime?>(
+          future: localDatabase.storedLastSyncAt(),
+          builder: (context, snapshot) => Text(
+            'Ultimo sync: ${snapshot.data == null ? '-' : formatDateTime(snapshot.data!)}',
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ServerSyncMetadata extends StatefulWidget {
+  const _ServerSyncMetadata({required this.syncApi});
+
+  final SyncApi syncApi;
+
+  @override
+  State<_ServerSyncMetadata> createState() => _ServerSyncMetadataState();
+}
+
+class _ServerSyncMetadataState extends State<_ServerSyncMetadata> {
+  late Future<SyncStatus> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = widget.syncApi.status();
+  }
+
+  void _refresh() {
+    setState(() {
+      _future = widget.syncApi.status();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<SyncStatus>(
+      future: _future,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Text('Consultando estado del servidor...');
+        }
+        if (snapshot.hasError) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('No se pudo consultar el servidor: ${snapshot.error}'),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _refresh,
+                icon: const Icon(Icons.refresh_outlined),
+                label: const Text('Reintentar'),
+              ),
+            ],
+          );
+        }
+
+        final status = snapshot.data!;
+        final devices = status.devices;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Servidor: ${formatDateTime(status.serverTime)}'),
+            Text('Servicios en servidor: ${status.serviceCount}'),
+            Text('Pagos en servidor: ${status.paymentCount}'),
+            Text('Dispositivos registrados: ${status.deviceCount}'),
+            if (devices.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              for (final device in devices.take(4))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    '${device.platform} - ${device.deviceId}\n'
+                    'Bootstrap: ${device.lastBootstrapAt == null ? '-' : formatDateTime(device.lastBootstrapAt!)}; '
+                    'visto: ${formatDateTime(device.lastSeenAt)}',
+                  ),
+                ),
+            ],
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _refresh,
+              icon: const Icon(Icons.refresh_outlined),
+              label: const Text('Actualizar estado'),
+            ),
+          ],
+        );
+      },
     );
   }
 }
