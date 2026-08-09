@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../shared/app_preferences.dart';
 import '../../../shared/date_picker.dart';
 import '../../../shared/dependencies.dart';
 import '../../../shared/export/download_file.dart';
@@ -13,9 +14,7 @@ import '../../../shared/widgets/api_error_view.dart';
 import '../../reports/data/reports_api.dart';
 import '../../services/data/service_account.dart';
 
-enum _PaidPreset { thisMonth, lastMonth, custom }
-
-enum _EstimatePreset { thisWeek, remainingMonth, thisMonth, nextMonth, custom }
+enum _ReportPreset { thisMonth, previousMonth, nextMonth, custom }
 
 class ReportsPage extends StatefulWidget {
   const ReportsPage({super.key});
@@ -26,57 +25,35 @@ class ReportsPage extends StatefulWidget {
 
 class _ReportsPageState extends State<ReportsPage> {
   bool _loaded = false;
-  _PaidPreset _paidPreset = _PaidPreset.thisMonth;
-  _EstimatePreset _estimatePreset = _EstimatePreset.remainingMonth;
+  _ReportPreset _preset = _ReportPreset.thisMonth;
   String? _serviceId;
-  String? _currencyFilter;
-  bool _includeCancelledEstimate = false;
+  late String _currency;
+  List<ServiceAccount> _services = const [];
   final _objectNameController = TextEditingController();
-  late DateTime _paidStart;
-  late DateTime _paidEnd;
-  late DateTime _estimateStart;
-  late DateTime _estimateEnd;
+  final _providerNameController = TextEditingController();
+  late DateTime _startDate;
+  late DateTime _endDate;
   late Future<List<ServiceAccount>> _servicesFuture;
-  late Future<ReportSummary> _paidFuture;
-  late Future<ReportSummary> _estimateFuture;
+  late Future<PeriodReportSummary> _summaryFuture;
 
   ReportsApi get _reportsApi => DependenciesScope.of(context).reportsApi;
-
-  @override
-  void dispose() {
-    _objectNameController.dispose();
-    super.dispose();
-  }
 
   @override
   void initState() {
     super.initState();
     final today = dateOnly(DateTime.now());
-    _paidStart = DateTime(today.year, today.month);
-    _paidEnd = DateTime(today.year, today.month + 1, 0);
-    _estimateStart = DateTime(today.year, today.month);
-    _estimateEnd = DateTime(today.year, today.month + 1, 0);
+    _startDate = DateTime(today.year, today.month);
+    _endDate = DateTime(today.year, today.month + 1, 0);
+    _currency = AppPreferences.instance.defaultCurrency;
     _servicesFuture = Future.value(const []);
-    _paidFuture = Future.value(
-      ReportSummary(
-        startDate: _paidStart,
-        endDate: _paidEnd,
-        paymentCount: 0,
-        totalAmount: 0,
-        currency: 'MXN',
-        totalsByStatus: const {},
-      ),
-    );
-    _estimateFuture = Future.value(
-      ReportSummary(
-        startDate: _estimateStart,
-        endDate: _estimateEnd,
-        paymentCount: 0,
-        totalAmount: 0,
-        currency: 'MXN',
-        totalsByStatus: const {},
-      ),
-    );
+    _summaryFuture = Future.value(_emptySummary());
+  }
+
+  @override
+  void dispose() {
+    _objectNameController.dispose();
+    _providerNameController.dispose();
+    super.dispose();
   }
 
   @override
@@ -84,34 +61,89 @@ class _ReportsPageState extends State<ReportsPage> {
     super.didChangeDependencies();
     if (_loaded) return;
     _loaded = true;
-    _servicesFuture = DependenciesScope.of(
-      context,
-    ).servicesApi.listAllServices();
-    _refreshSummaries();
+    _servicesFuture = DependenciesScope.of(context).servicesApi.listAllServices();
+    _servicesFuture.then((services) {
+      if (!mounted) return;
+      final nextCurrency = _preferredCurrencyFor(services);
+      setState(() {
+        _services = services;
+        _currency = nextCurrency;
+        _summaryFuture = _fetchSummary();
+      });
+    });
+    _refreshSummary();
   }
 
-  void _refreshSummaries() {
+  PeriodReportSummary _emptySummary() {
+    return PeriodReportSummary(
+      startDate: _startDate,
+      endDate: _endDate,
+      currency: _currency,
+      paymentCount: 0,
+      estimatedTotal: 0,
+      paidTotal: 0,
+      manualPendingTotal: 0,
+      autopayPendingTotal: 0,
+    );
+  }
+
+  String _preferredCurrencyFor(List<ServiceAccount> services) {
+    final options = _currencyOptionsFor(services);
+    final preferred = AppPreferences.instance.defaultCurrency;
+    if (options.contains(preferred)) return preferred;
+    if (options.contains(_currency)) return _currency;
+    return options.first;
+  }
+
+  List<String> _currencyOptionsFor(List<ServiceAccount> services) {
+    final options = serviceCurrencyOptions(services);
+    if (options.isEmpty) {
+      return [AppPreferences.instance.defaultCurrency];
+    }
+    return options;
+  }
+
+  Future<PeriodReportSummary> _fetchSummary() {
+    return _reportsApi.periodSummary(
+      startDate: _startDate,
+      endDate: _endDate,
+      serviceAccountId: _serviceId,
+      objectName: _textOrNull(_objectNameController),
+      providerName: _textOrNull(_providerNameController),
+      currency: _currency,
+    );
+  }
+
+  void _refreshSummary() {
     setState(() {
-      _paidFuture = _reportsApi.paidSummary(
-        startDate: _paidStart,
-        endDate: _paidEnd,
-        serviceAccountId: _serviceId,
-        objectName: _objectNameController.text.trim().isEmpty
-            ? null
-            : _objectNameController.text.trim(),
-        currency: _currencyFilter,
-      );
-      _estimateFuture = _reportsApi.estimatedSummary(
-        startDate: _estimateStart,
-        endDate: _estimateEnd,
-        serviceAccountId: _serviceId,
-        objectName: _objectNameController.text.trim().isEmpty
-            ? null
-            : _objectNameController.text.trim(),
-        currency: _currencyFilter,
-        includeCancelled: _includeCancelledEstimate,
-      );
+      _summaryFuture = _fetchSummary();
     });
+  }
+
+  void _clearFilters() {
+    setState(() {
+      _objectNameController.clear();
+      _providerNameController.clear();
+      _serviceId = null;
+      _currency = _preferredCurrencyFor(_services);
+      _preset = _ReportPreset.thisMonth;
+      _applyPresetDates();
+      _summaryFuture = _fetchSummary();
+    });
+  }
+
+  void _applyPresetDates() {
+    final today = dateOnly(DateTime.now());
+    if (_preset == _ReportPreset.thisMonth) {
+      _startDate = DateTime(today.year, today.month);
+      _endDate = DateTime(today.year, today.month + 1, 0);
+    } else if (_preset == _ReportPreset.previousMonth) {
+      _startDate = DateTime(today.year, today.month - 1);
+      _endDate = DateTime(today.year, today.month, 0);
+    } else if (_preset == _ReportPreset.nextMonth) {
+      _startDate = DateTime(today.year, today.month + 1);
+      _endDate = DateTime(today.year, today.month + 2, 0);
+    }
   }
 
   @override
@@ -121,134 +153,126 @@ class _ReportsPageState extends State<ReportsPage> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          FutureBuilder<List<ServiceAccount>>(
-            future: _servicesFuture,
-            builder: (context, snapshot) {
-              final services = snapshot.data ?? const <ServiceAccount>[];
-              return DropdownButtonFormField<String>(
-                initialValue: _serviceId ?? '',
-                decoration: const InputDecoration(
-                  labelText: 'Servicio',
-                  prefixIcon: Icon(Icons.home_repair_service_outlined),
-                ),
-                items: [
-                  const DropdownMenuItem(value: '', child: Text('Todos')),
-                  ...services.map(
-                    (service) => DropdownMenuItem(
-                      value: service.id,
-                      child: Text(
-                        '${service.objectName} - ${service.serviceName}',
-                      ),
-                    ),
-                  ),
-                ],
-                onChanged: (value) {
-                  _serviceId = value == null || value.isEmpty ? null : value;
-                  _refreshSummaries();
-                },
-              );
-            },
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _objectNameController,
-            decoration: const InputDecoration(
-              labelText: 'Predio/objeto',
-              prefixIcon: Icon(Icons.location_city_outlined),
-            ),
-            onSubmitted: (_) => _refreshSummaries(),
-          ),
-          const SizedBox(height: 12),
-          FutureBuilder<List<ServiceAccount>>(
-            future: _servicesFuture,
-            builder: (context, snapshot) {
-              final currencies = serviceCurrencyOptions(
-                snapshot.data ?? const <ServiceAccount>[],
-              );
-              final selectedCurrencyValue =
-                  _currencyFilter != null &&
-                      currencies.contains(_currencyFilter)
-                  ? _currencyFilter!
-                  : '';
-              return DropdownButtonFormField<String>(
-                initialValue: selectedCurrencyValue,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Moneda',
-                  prefixIcon: Icon(Icons.currency_exchange_outlined),
-                ),
-                items: [
-                  const DropdownMenuItem(value: '', child: Text('Todas')),
-                  ...currencies.map(
-                    (currency) => DropdownMenuItem(
-                      value: currency,
-                      child: Text(currency),
-                    ),
-                  ),
-                ],
-                onChanged: (value) {
-                  _currencyFilter = value == null || value.isEmpty
-                      ? null
-                      : value;
-                  _refreshSummaries();
-                },
-              );
-            },
-          ),
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton.icon(
-              onPressed: _refreshSummaries,
-              icon: const Icon(Icons.search),
-              label: const Text('Aplicar filtros'),
-            ),
-          ),
-          const SizedBox(height: 16),
           _ReportSection(
-            title: 'Cuanto he pagado',
-            icon: Icons.payments_outlined,
+            title: 'Filtros',
+            icon: Icons.tune_outlined,
             child: Column(
               children: [
-                DropdownButtonFormField<_PaidPreset>(
-                  initialValue: _paidPreset,
-                  decoration: const InputDecoration(labelText: 'Atajo'),
-                  items: const [
-                    DropdownMenuItem(
-                      value: _PaidPreset.thisMonth,
-                      child: Text('Este mes'),
-                    ),
-                    DropdownMenuItem(
-                      value: _PaidPreset.lastMonth,
-                      child: Text('Mes pasado'),
-                    ),
-                    DropdownMenuItem(
-                      value: _PaidPreset.custom,
-                      child: Text('Rango personalizado'),
-                    ),
-                  ],
-                  onChanged: (value) {
-                    _paidPreset = value ?? _PaidPreset.thisMonth;
-                    _applyPaidPreset();
+                TextField(
+                  controller: _objectNameController,
+                  decoration: const InputDecoration(
+                    labelText: 'Predio/objeto',
+                    prefixIcon: Icon(Icons.location_city_outlined),
+                  ),
+                  onSubmitted: (_) => _refreshSummary(),
+                ),
+                const SizedBox(height: 12),
+                FutureBuilder<List<ServiceAccount>>(
+                  future: _servicesFuture,
+                  builder: (context, snapshot) {
+                    final services = snapshot.data ?? _services;
+                    final selectedService =
+                        services.any((service) => service.id == _serviceId)
+                        ? _serviceId ?? ''
+                        : '';
+                    return DropdownButtonFormField<String>(
+                      initialValue: selectedService,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Servicio',
+                        prefixIcon: Icon(Icons.home_repair_service_outlined),
+                      ),
+                      items: [
+                        const DropdownMenuItem(
+                          value: '',
+                          child: Text('Todos'),
+                        ),
+                        ...services.map(
+                          (service) => DropdownMenuItem(
+                            value: service.id,
+                            child: Text(
+                              '${service.objectName} - ${service.serviceName}',
+                            ),
+                          ),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        _serviceId = value == null || value.isEmpty
+                            ? null
+                            : value;
+                        _refreshSummary();
+                      },
+                    );
                   },
                 ),
-                if (_paidPreset == _PaidPreset.custom)
-                  _RangePicker(
-                    start: _paidStart,
-                    end: _paidEnd,
-                    onChanged: (start, end) {
-                      _paidStart = start;
-                      _paidEnd = end;
-                      _refreshSummaries();
-                    },
-                  ),
                 const SizedBox(height: 12),
-                FutureBuilder<ReportSummary>(
-                  future: _paidFuture,
-                  builder: (context, snapshot) => _SummaryResult(
-                    title: 'pagado',
-                    snapshot: snapshot,
-                    onRetry: _refreshSummaries,
+                TextField(
+                  controller: _providerNameController,
+                  decoration: const InputDecoration(
+                    labelText: 'Proveedor',
+                    prefixIcon: Icon(Icons.business_outlined),
+                  ),
+                  onSubmitted: (_) => _refreshSummary(),
+                ),
+                const SizedBox(height: 12),
+                FutureBuilder<List<ServiceAccount>>(
+                  future: _servicesFuture,
+                  builder: (context, snapshot) {
+                    final services = snapshot.data ?? _services;
+                    final currencies = _currencyOptionsFor(services);
+                    final selectedCurrency = currencies.contains(_currency)
+                        ? _currency
+                        : _preferredCurrencyFor(services);
+                    if (selectedCurrency != _currency) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (!mounted || _currency == selectedCurrency) return;
+                        setState(() {
+                          _currency = selectedCurrency;
+                          _summaryFuture = _fetchSummary();
+                        });
+                      });
+                    }
+                    return DropdownButtonFormField<String>(
+                      initialValue: selectedCurrency,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Moneda',
+                        prefixIcon: Icon(Icons.currency_exchange_outlined),
+                      ),
+                      items: [
+                        ...currencies.map(
+                          (currency) => DropdownMenuItem(
+                            value: currency,
+                            child: Text(currency),
+                          ),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        if (value == null || value.isEmpty) return;
+                        _currency = value;
+                        _refreshSummary();
+                      },
+                    );
+                  },
+                ),
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _refreshSummary,
+                        icon: const Icon(Icons.search),
+                        label: const Text('Aplicar filtros'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _clearFilters,
+                        icon: const Icon(Icons.cleaning_services_outlined),
+                        label: const Text('Limpiar'),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -256,66 +280,56 @@ class _ReportsPageState extends State<ReportsPage> {
           ),
           const SizedBox(height: 16),
           _ReportSection(
-            title: 'Cuanto estimo pagar',
-            icon: Icons.event_available_outlined,
+            title: 'Resumen del periodo',
+            icon: Icons.summarize_outlined,
             child: Column(
               children: [
-                DropdownButtonFormField<_EstimatePreset>(
-                  initialValue: _estimatePreset,
-                  decoration: const InputDecoration(labelText: 'Atajo'),
+                DropdownButtonFormField<_ReportPreset>(
+                  initialValue: _preset,
+                  decoration: const InputDecoration(
+                    labelText: 'Atajo',
+                    prefixIcon: Icon(Icons.event_outlined),
+                  ),
                   items: const [
                     DropdownMenuItem(
-                      value: _EstimatePreset.thisWeek,
-                      child: Text('Esta semana'),
-                    ),
-                    DropdownMenuItem(
-                      value: _EstimatePreset.remainingMonth,
-                      child: Text('Lo que falta del mes'),
-                    ),
-                    DropdownMenuItem(
-                      value: _EstimatePreset.thisMonth,
+                      value: _ReportPreset.thisMonth,
                       child: Text('Este mes'),
                     ),
                     DropdownMenuItem(
-                      value: _EstimatePreset.nextMonth,
-                      child: Text('Mes siguiente'),
+                      value: _ReportPreset.previousMonth,
+                      child: Text('Mes anterior'),
                     ),
                     DropdownMenuItem(
-                      value: _EstimatePreset.custom,
+                      value: _ReportPreset.nextMonth,
+                      child: Text('Proximo mes'),
+                    ),
+                    DropdownMenuItem(
+                      value: _ReportPreset.custom,
                       child: Text('Rango personalizado'),
                     ),
                   ],
                   onChanged: (value) {
-                    _estimatePreset = value ?? _EstimatePreset.remainingMonth;
-                    _applyEstimatePreset();
+                    _preset = value ?? _ReportPreset.thisMonth;
+                    _applyPresetDates();
+                    _refreshSummary();
                   },
                 ),
-                if (_estimatePreset == _EstimatePreset.custom)
+                if (_preset == _ReportPreset.custom)
                   _RangePicker(
-                    start: _estimateStart,
-                    end: _estimateEnd,
+                    start: _startDate,
+                    end: _endDate,
                     onChanged: (start, end) {
-                      _estimateStart = start;
-                      _estimateEnd = end;
-                      _refreshSummaries();
+                      _startDate = start;
+                      _endDate = end;
+                      _refreshSummary();
                     },
                   ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: _includeCancelledEstimate,
-                  title: const Text('Incluir pagos cancelados'),
-                  onChanged: (value) {
-                    _includeCancelledEstimate = value;
-                    _refreshSummaries();
-                  },
-                ),
                 const SizedBox(height: 12),
-                FutureBuilder<ReportSummary>(
-                  future: _estimateFuture,
+                FutureBuilder<PeriodReportSummary>(
+                  future: _summaryFuture,
                   builder: (context, snapshot) => _SummaryResult(
-                    title: 'estimado',
                     snapshot: snapshot,
-                    onRetry: _refreshSummaries,
+                    onRetry: _refreshSummary,
                   ),
                 ),
               ],
@@ -324,36 +338,6 @@ class _ReportsPageState extends State<ReportsPage> {
         ],
       ),
     );
-  }
-
-  void _applyPaidPreset() {
-    final today = dateOnly(DateTime.now());
-    if (_paidPreset == _PaidPreset.thisMonth) {
-      _paidStart = DateTime(today.year, today.month);
-      _paidEnd = DateTime(today.year, today.month + 1, 0);
-    } else if (_paidPreset == _PaidPreset.lastMonth) {
-      _paidStart = DateTime(today.year, today.month - 1);
-      _paidEnd = DateTime(today.year, today.month, 0);
-    }
-    _refreshSummaries();
-  }
-
-  void _applyEstimatePreset() {
-    final today = dateOnly(DateTime.now());
-    if (_estimatePreset == _EstimatePreset.thisWeek) {
-      _estimateStart = today;
-      _estimateEnd = today.add(const Duration(days: 6));
-    } else if (_estimatePreset == _EstimatePreset.remainingMonth) {
-      _estimateStart = DateTime(today.year, today.month);
-      _estimateEnd = DateTime(today.year, today.month + 1, 0);
-    } else if (_estimatePreset == _EstimatePreset.thisMonth) {
-      _estimateStart = DateTime(today.year, today.month);
-      _estimateEnd = DateTime(today.year, today.month + 1, 0);
-    } else if (_estimatePreset == _EstimatePreset.nextMonth) {
-      _estimateStart = DateTime(today.year, today.month + 1);
-      _estimateEnd = DateTime(today.year, today.month + 2, 0);
-    }
-    _refreshSummaries();
   }
 }
 
@@ -393,14 +377,9 @@ class _ReportSection extends StatelessWidget {
 }
 
 class _SummaryResult extends StatelessWidget {
-  const _SummaryResult({
-    required this.title,
-    required this.snapshot,
-    required this.onRetry,
-  });
+  const _SummaryResult({required this.snapshot, required this.onRetry});
 
-  final String title;
-  final AsyncSnapshot<ReportSummary> snapshot;
+  final AsyncSnapshot<PeriodReportSummary> snapshot;
   final VoidCallback onRetry;
 
   @override
@@ -425,14 +404,38 @@ class _SummaryResult extends StatelessWidget {
         ListTile(
           contentPadding: EdgeInsets.zero,
           title: Text(
-            formatMoneyWithCurrency(summary.totalAmount, summary.currency),
-            style: Theme.of(context).textTheme.headlineSmall,
+            '${formatDate(summary.startDate)} a ${formatDate(summary.endDate)}',
           ),
           subtitle: Text(
-            '${summary.paymentCount} pagos / ${formatDate(summary.startDate)} a ${formatDate(summary.endDate)}',
+            '${summary.paymentCount} pagos en ${summary.currency}',
           ),
-          trailing: const Icon(Icons.summarize_outlined),
+          trailing: const Icon(Icons.date_range_outlined),
         ),
+        _SummaryAmountRow(
+          label: 'Estimado',
+          value: summary.estimatedTotal,
+          currency: summary.currency,
+          icon: Icons.request_quote_outlined,
+        ),
+        _SummaryAmountRow(
+          label: 'Cuanto he pagado',
+          value: summary.paidTotal,
+          currency: summary.currency,
+          icon: Icons.payments_outlined,
+        ),
+        _SummaryAmountRow(
+          label: 'Cuanto me falta por pagar',
+          value: summary.manualPendingTotal,
+          currency: summary.currency,
+          icon: Icons.pending_actions_outlined,
+        ),
+        _SummaryAmountRow(
+          label: 'Pendiente por domiciliacion',
+          value: summary.autopayPendingTotal,
+          currency: summary.currency,
+          icon: Icons.account_balance_wallet_outlined,
+        ),
+        const SizedBox(height: 12),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -440,7 +443,6 @@ class _SummaryResult extends StatelessWidget {
             OutlinedButton.icon(
               onPressed: () => _showExport(
                 context,
-                title: title,
                 format: _ReportExportFormat.excel,
                 summary: summary,
               ),
@@ -450,7 +452,6 @@ class _SummaryResult extends StatelessWidget {
             OutlinedButton.icon(
               onPressed: () => _showExport(
                 context,
-                title: title,
                 format: _ReportExportFormat.csv,
                 summary: summary,
               ),
@@ -460,7 +461,6 @@ class _SummaryResult extends StatelessWidget {
             OutlinedButton.icon(
               onPressed: () => _showExport(
                 context,
-                title: title,
                 format: _ReportExportFormat.json,
                 summary: summary,
               ),
@@ -475,9 +475,8 @@ class _SummaryResult extends StatelessWidget {
 
   Future<void> _showExport(
     BuildContext context, {
-    required String title,
     required _ReportExportFormat format,
-    required ReportSummary summary,
+    required PeriodReportSummary summary,
   }) async {
     final rawContent = switch (format) {
       _ReportExportFormat.json => const JsonEncoder.withIndent(
@@ -506,7 +505,7 @@ class _SummaryResult extends StatelessWidget {
         : withUtf8Bom(rawContent);
     final downloaded = await downloadTextFile(
       fileName: exportFileName(
-        'reporte_${title}_${isoDate(summary.startDate)}_${isoDate(summary.endDate)}',
+        'reporte_periodo_${summary.currency}_${isoDate(summary.startDate)}_${isoDate(summary.endDate)}',
         extension,
       ),
       content: content,
@@ -516,7 +515,7 @@ class _SummaryResult extends StatelessWidget {
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Export $label - $title'),
+        title: Text('Export $label - Reporte de periodo'),
         content: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 680, maxHeight: 520),
           child: SingleChildScrollView(child: SelectableText(content)),
@@ -532,32 +531,79 @@ class _SummaryResult extends StatelessWidget {
   }
 }
 
+class _SummaryAmountRow extends StatelessWidget {
+  const _SummaryAmountRow({
+    required this.label,
+    required this.value,
+    required this.currency,
+    required this.icon,
+  });
+
+  final String label;
+  final double value;
+  final String currency;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(icon),
+      title: Text(label),
+      trailing: Text(
+        formatMoneyWithCurrency(value, currency),
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
+    );
+  }
+}
+
 enum _ReportExportFormat { excel, csv, json }
 
-String _summaryCsv(ReportSummary summary) {
+String _summaryCsv(PeriodReportSummary summary) {
   final rows = [
-    'start_date,end_date,payment_count,total_amount,currency',
-    '${isoDate(summary.startDate)},${isoDate(summary.endDate)},${summary.paymentCount},${formatAmount(summary.totalAmount)},${summary.currency}',
-    '',
-    'status,total_amount',
-    ...summary.totalsByStatus.entries.map(
-      (entry) => '${entry.key},${formatAmount(entry.value)}',
-    ),
+    'campo,valor,moneda',
+    'fecha_inicio,${isoDate(summary.startDate)},',
+    'fecha_fin,${isoDate(summary.endDate)},',
+    'predio_objeto,${_csv(summary.objectName ?? '')},',
+    'servicio_id,${summary.serviceAccountId ?? ''},',
+    'proveedor,${_csv(summary.providerName ?? '')},',
+    'pagos,${summary.paymentCount},',
+    'estimado,${formatAmount(summary.estimatedTotal)},${summary.currency}',
+    'cuanto_he_pagado,${formatAmount(summary.paidTotal)},${summary.currency}',
+    'cuanto_me_falta_por_pagar,${formatAmount(summary.manualPendingTotal)},${summary.currency}',
+    'pendiente_por_domiciliacion,${formatAmount(summary.autopayPendingTotal)},${summary.currency}',
   ];
   return rows.join('\n');
 }
 
-String _summaryTsv(ReportSummary summary) {
+String _summaryTsv(PeriodReportSummary summary) {
   final rows = [
-    'start_date\tend_date\tpayment_count\ttotal_amount\tcurrency',
-    '${isoDate(summary.startDate)}\t${isoDate(summary.endDate)}\t${summary.paymentCount}\t${formatAmount(summary.totalAmount)}\t${summary.currency}',
-    '',
-    'status\ttotal_amount',
-    ...summary.totalsByStatus.entries.map(
-      (entry) => '${entry.key}\t${formatAmount(entry.value)}',
-    ),
+    'campo\tvalor\tmoneda',
+    'fecha_inicio\t${isoDate(summary.startDate)}\t',
+    'fecha_fin\t${isoDate(summary.endDate)}\t',
+    'predio_objeto\t${summary.objectName ?? ''}\t',
+    'servicio_id\t${summary.serviceAccountId ?? ''}\t',
+    'proveedor\t${summary.providerName ?? ''}\t',
+    'pagos\t${summary.paymentCount}\t',
+    'estimado\t${formatAmount(summary.estimatedTotal)}\t${summary.currency}',
+    'cuanto_he_pagado\t${formatAmount(summary.paidTotal)}\t${summary.currency}',
+    'cuanto_me_falta_por_pagar\t${formatAmount(summary.manualPendingTotal)}\t${summary.currency}',
+    'pendiente_por_domiciliacion\t${formatAmount(summary.autopayPendingTotal)}\t${summary.currency}',
   ];
   return rows.join('\n');
+}
+
+String _csv(String value) {
+  if (!value.contains(',') && !value.contains('"') && !value.contains('\n')) {
+    return value;
+  }
+  return '"${value.replaceAll('"', '""')}"';
+}
+
+String? _textOrNull(TextEditingController controller) {
+  final value = controller.text.trim();
+  return value.isEmpty ? null : value;
 }
 
 class _RangePicker extends StatelessWidget {

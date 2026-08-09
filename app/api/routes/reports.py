@@ -12,10 +12,17 @@ from app.api.deps import get_current_user_id
 from app.db.session import get_session
 from app.models.enums import OPEN_PAYMENT_STATUSES, PaymentStatus
 from app.models.payment_instance import PaymentInstance
-from app.schemas.reports import ReportSummary
+from app.schemas.reports import PeriodReportSummary, ReportSummary
 from app.services.payment_generation import refresh_payment_status
 
 router = APIRouter(prefix="/reports", tags=["reports"])
+
+
+EXCLUDED_FROM_PERIOD_REPORT = {
+    PaymentStatus.cancelled,
+    PaymentStatus.cancelled_by_recalculation,
+    PaymentStatus.not_applicable_exception,
+}
 
 
 def _summary(
@@ -41,6 +48,76 @@ def _summary(
         payment_count=len(payments),
         total_amount=total,
         totals_by_status=totals_by_status,
+    )
+
+
+@router.get("/period-summary", response_model=PeriodReportSummary)
+def period_summary(
+    start_date: date,
+    end_date: date,
+    currency: str,
+    service_account_id: UUID | None = None,
+    object_name: str | None = None,
+    provider_name: str | None = None,
+    session: Session = Depends(get_session),
+    user_id: UUID = Depends(get_current_user_id),
+) -> PeriodReportSummary:
+    normalized_currency = currency.strip().upper()
+    statement = (
+        select(PaymentInstance)
+        .where(PaymentInstance.user_id == user_id)
+        .where(PaymentInstance.due_date >= start_date)
+        .where(PaymentInstance.due_date <= end_date)
+        .where(PaymentInstance.currency == normalized_currency)
+        .where(PaymentInstance.status.notin_(EXCLUDED_FROM_PERIOD_REPORT))
+    )
+    if service_account_id:
+        statement = statement.where(PaymentInstance.service_account_id == service_account_id)
+    if object_name:
+        statement = statement.where(PaymentInstance.object_name_snapshot.ilike(f"%{object_name}%"))
+    if provider_name:
+        statement = statement.where(PaymentInstance.provider_name_snapshot.ilike(f"%{provider_name}%"))
+    payments = session.exec(statement).all()
+
+    changed = False
+    for payment in payments:
+        payment_changed = refresh_payment_status(payment)
+        changed = payment_changed or changed
+        if payment_changed:
+            session.add(payment)
+    if changed:
+        session.commit()
+
+    estimated_total = Decimal("0")
+    paid_total = Decimal("0")
+    manual_pending_total = Decimal("0")
+    autopay_pending_total = Decimal("0")
+    for payment in payments:
+        if payment.status in EXCLUDED_FROM_PERIOD_REPORT:
+            continue
+        estimated = payment.estimated_amount or Decimal("0")
+        estimated_total += estimated
+        if payment.status == PaymentStatus.paid:
+            paid_total += payment.paid_amount if payment.paid_amount is not None else estimated
+        elif payment.is_autopay_snapshot:
+            autopay_pending_total += estimated
+        else:
+            manual_pending_total += estimated
+
+    return PeriodReportSummary(
+        start_date=start_date,
+        end_date=end_date,
+        service_account_id=service_account_id,
+        object_name=object_name,
+        provider_name=provider_name,
+        currency=normalized_currency,
+        payment_count=len(
+            [payment for payment in payments if payment.status not in EXCLUDED_FROM_PERIOD_REPORT]
+        ),
+        estimated_total=estimated_total,
+        paid_total=paid_total,
+        manual_pending_total=manual_pending_total,
+        autopay_pending_total=autopay_pending_total,
     )
 
 

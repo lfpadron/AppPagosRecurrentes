@@ -16,7 +16,7 @@ from app.models.service_account import ServiceAccount
 from app.models.service_exception import ServiceException
 from app.api.routes.calendar import get_calendar
 from app.api.routes.payments import list_payments, update_payment
-from app.api.routes.reports import estimated_summary, paid_summary
+from app.api.routes.reports import estimated_summary, paid_summary, period_summary
 from app.schemas.payments import PaymentUpdate
 from app.services.payment_generation import generate_payments_for_service, refresh_payment_status
 from app.services.payments import (
@@ -496,3 +496,98 @@ def test_paid_and_estimated_summaries(session: Session) -> None:
     assert paid.total_amount == Decimal("100.00")
     assert estimated.payment_count == 1
     assert estimated.total_amount == february.estimated_amount
+
+
+def test_period_summary_groups_paid_manual_pending_and_autopay(session: Session) -> None:
+    payments = [
+        PaymentInstance(
+            user_id=USER_ID,
+            payment_type=PaymentType.one_time,
+            status=PaymentStatus.paid,
+            object_name_snapshot="Casa",
+            service_name_snapshot="Manual pagado",
+            provider_name_snapshot="Proveedor",
+            service_number_snapshot="",
+            due_date=date(2026, 1, 5),
+            currency="MXN",
+            estimated_amount=Decimal("100.00"),
+            paid_amount=Decimal("80.00"),
+            paid_at=date(2026, 1, 5),
+            is_autopay_snapshot=False,
+            generated_by_system=False,
+        ),
+        PaymentInstance(
+            user_id=USER_ID,
+            payment_type=PaymentType.one_time,
+            status=PaymentStatus.due_soon,
+            object_name_snapshot="Casa",
+            service_name_snapshot="Manual pendiente",
+            provider_name_snapshot="Proveedor",
+            service_number_snapshot="",
+            due_date=date(2026, 1, 10),
+            currency="MXN",
+            estimated_amount=Decimal("40.00"),
+            is_autopay_snapshot=False,
+            generated_by_system=False,
+        ),
+        PaymentInstance(
+            user_id=USER_ID,
+            payment_type=PaymentType.one_time,
+            status=PaymentStatus.autopay_due_soon,
+            object_name_snapshot="Casa",
+            service_name_snapshot="Domiciliado",
+            provider_name_snapshot="Proveedor",
+            service_number_snapshot="",
+            due_date=date(2026, 1, 15),
+            currency="MXN",
+            estimated_amount=Decimal("60.00"),
+            is_autopay_snapshot=True,
+            generated_by_system=False,
+        ),
+        PaymentInstance(
+            user_id=USER_ID,
+            payment_type=PaymentType.one_time,
+            status=PaymentStatus.cancelled,
+            object_name_snapshot="Casa",
+            service_name_snapshot="Cancelado",
+            provider_name_snapshot="Proveedor",
+            service_number_snapshot="",
+            due_date=date(2026, 1, 20),
+            currency="MXN",
+            estimated_amount=Decimal("999.00"),
+            is_autopay_snapshot=False,
+            generated_by_system=False,
+        ),
+        PaymentInstance(
+            user_id=USER_ID,
+            payment_type=PaymentType.one_time,
+            status=PaymentStatus.due_soon,
+            object_name_snapshot="Casa",
+            service_name_snapshot="Otra moneda",
+            provider_name_snapshot="Proveedor",
+            service_number_snapshot="",
+            due_date=date(2026, 1, 25),
+            currency="USD",
+            estimated_amount=Decimal("500.00"),
+            is_autopay_snapshot=False,
+            generated_by_system=False,
+        ),
+    ]
+    session.add_all(payments)
+    session.commit()
+
+    summary = period_summary(
+        start_date=date(2026, 1, 1),
+        end_date=date(2026, 1, 31),
+        currency="MXN",
+        object_name="Casa",
+        provider_name="Proveedor",
+        session=session,
+        user_id=USER_ID,
+    )
+
+    assert summary.payment_count == 3
+    assert summary.estimated_total == Decimal("200.00")
+    assert summary.paid_total == Decimal("80.00")
+    assert summary.manual_pending_total == Decimal("40.00")
+    assert summary.autopay_pending_total == Decimal("60.00")
