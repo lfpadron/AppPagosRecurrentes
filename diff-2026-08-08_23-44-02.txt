@@ -1,0 +1,60 @@
+diff --git a/mobile/web/favicon.png b/mobile/web/favicon.png
+index 8aaa46a..380af8d 100644
+Binary files a/mobile/web/favicon.png and b/mobile/web/favicon.png differ
+diff --git a/mobile/web/icons/Icon-192.png b/mobile/web/icons/Icon-192.png
+index b749bfe..3ef3c2d 100644
+Binary files a/mobile/web/icons/Icon-192.png and b/mobile/web/icons/Icon-192.png differ
+diff --git a/mobile/web/icons/Icon-512.png b/mobile/web/icons/Icon-512.png
+index 88cfd48..f7a45af 100644
+Binary files a/mobile/web/icons/Icon-512.png and b/mobile/web/icons/Icon-512.png differ
+diff --git a/mobile/web/icons/Icon-maskable-192.png b/mobile/web/icons/Icon-maskable-192.png
+index eb9b4d7..3ef3c2d 100644
+Binary files a/mobile/web/icons/Icon-maskable-192.png and b/mobile/web/icons/Icon-maskable-192.png differ
+diff --git a/mobile/web/icons/Icon-maskable-512.png b/mobile/web/icons/Icon-maskable-512.png
+index d69c566..f7a45af 100644
+Binary files a/mobile/web/icons/Icon-maskable-512.png and b/mobile/web/icons/Icon-maskable-512.png differ
+diff --git a/mobile/web/index.html b/mobile/web/index.html
+index 52faaef..18f3818 100644
+--- a/mobile/web/index.html
++++ b/mobile/web/index.html
+@@ -18,18 +18,18 @@
+ 
+   <meta charset="UTF-8">
+   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+-  <meta name="description" content="A new Flutter project.">
++  <meta name="description" content="Pagos recurrentes">
+ 
+   <!-- iOS meta tags & icons -->
+   <meta name="mobile-web-app-capable" content="yes">
+   <meta name="apple-mobile-web-app-status-bar-style" content="black">
+-  <meta name="apple-mobile-web-app-title" content="mobile">
++  <meta name="apple-mobile-web-app-title" content="Pagos recurrentes">
+   <link rel="apple-touch-icon" href="icons/Icon-192.png">
+ 
+   <!-- Favicon -->
+   <link rel="icon" type="image/png" href="favicon.png"/>
+ 
+-  <title>mobile</title>
++  <title>Pagos recurrentes</title>
+   <link rel="manifest" href="manifest.json">
+ </head>
+ <body>
+diff --git a/mobile/web/manifest.json b/mobile/web/manifest.json
+index 9dc3ff2..afb339d 100644
+--- a/mobile/web/manifest.json
++++ b/mobile/web/manifest.json
+@@ -1,11 +1,11 @@
+ {
+-    "name": "mobile",
+-    "short_name": "mobile",
++    "name": "Pagos recurrentes",
++    "short_name": "Pagos",
+     "start_url": ".",
+     "display": "standalone",
+     "background_color": "#0175C2",
+     "theme_color": "#0175C2",
+-    "description": "A new Flutter project.",
++    "description": "Pagos recurrentes",
+     "orientation": "portrait-primary",
+     "prefer_related_applications": false,
+     "icons": [
