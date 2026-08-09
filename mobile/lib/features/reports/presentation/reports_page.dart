@@ -435,6 +435,13 @@ class _SummaryResult extends StatelessWidget {
           currency: summary.currency,
           icon: Icons.account_balance_wallet_outlined,
         ),
+        const Divider(height: 24),
+        _SummaryAmountRow(
+          label: 'Total pendiente',
+          value: summary.totalPending,
+          currency: summary.currency,
+          icon: Icons.calculate_outlined,
+        ),
         const SizedBox(height: 12),
         Wrap(
           spacing: 8,
@@ -573,6 +580,7 @@ String _summaryCsv(PeriodReportSummary summary) {
     'cuanto_he_pagado,${formatAmount(summary.paidTotal)},${summary.currency}',
     'cuanto_me_falta_por_pagar,${formatAmount(summary.manualPendingTotal)},${summary.currency}',
     'pendiente_por_domiciliacion,${formatAmount(summary.autopayPendingTotal)},${summary.currency}',
+    'total_pendiente,${formatAmount(summary.totalPending)},${summary.currency}',
   ];
   return rows.join('\n');
 }
@@ -590,6 +598,7 @@ String _summaryTsv(PeriodReportSummary summary) {
     'cuanto_he_pagado\t${formatAmount(summary.paidTotal)}\t${summary.currency}',
     'cuanto_me_falta_por_pagar\t${formatAmount(summary.manualPendingTotal)}\t${summary.currency}',
     'pendiente_por_domiciliacion\t${formatAmount(summary.autopayPendingTotal)}\t${summary.currency}',
+    'total_pendiente\t${formatAmount(summary.totalPending)}\t${summary.currency}',
   ];
   return rows.join('\n');
 }

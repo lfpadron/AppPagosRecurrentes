@@ -368,6 +368,8 @@ class PeriodReportSummary {
   final double manualPendingTotal;
   final double autopayPendingTotal;
 
+  double get totalPending => manualPendingTotal + autopayPendingTotal;
+
   factory PeriodReportSummary.fromJson(Map<String, dynamic> json) {
     return PeriodReportSummary(
       startDate: DateTime.parse(json['start_date'] as String),
@@ -397,6 +399,7 @@ class PeriodReportSummary {
       'paid_total': paidTotal,
       'manual_pending_total': manualPendingTotal,
       'autopay_pending_total': autopayPendingTotal,
+      'total_pending': totalPending,
     };
   }
 }

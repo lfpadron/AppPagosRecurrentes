@@ -118,6 +118,7 @@ def period_summary(
         paid_total=paid_total,
         manual_pending_total=manual_pending_total,
         autopay_pending_total=autopay_pending_total,
+        total_pending=manual_pending_total + autopay_pending_total,
     )
 
 

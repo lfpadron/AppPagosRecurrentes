@@ -75,6 +75,8 @@ void main() {
     expect(summary.paidTotal, 90);
     expect(summary.manualPendingTotal, 200);
     expect(summary.autopayPendingTotal, 300);
+    expect(summary.totalPending, 500);
+    expect(summary.toJson()['total_pending'], 500);
   });
 }
 

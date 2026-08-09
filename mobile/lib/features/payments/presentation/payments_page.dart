@@ -18,6 +18,8 @@ import '../../services/data/service_account.dart';
 import 'one_time_payment_dialog.dart';
 import 'payment_card.dart';
 
+enum _PaymentRangePreset { thisMonth, previousMonth, nextMonth, custom }
+
 class PaymentsPage extends StatefulWidget {
   const PaymentsPage({super.key});
 
@@ -32,6 +34,7 @@ class _PaymentsPageState extends State<PaymentsPage> {
   String? _serviceAccountIdFilter;
   DateTime? _startDateFilter;
   DateTime? _endDateFilter;
+  _PaymentRangePreset _rangePreset = _PaymentRangePreset.thisMonth;
   String? _currencyFilter;
   int _pageOffset = 0;
   static const _pageSize = 90;
@@ -43,6 +46,7 @@ class _PaymentsPageState extends State<PaymentsPage> {
   @override
   void initState() {
     super.initState();
+    _applyRangePresetDates();
     _future = Future.value(const []);
     _servicesFuture = Future.value(const []);
   }
@@ -83,6 +87,20 @@ class _PaymentsPageState extends State<PaymentsPage> {
     _pageOffset = 0;
     _selectedPaymentIds.clear();
     _load();
+  }
+
+  void _applyRangePresetDates() {
+    final today = dateOnly(DateTime.now());
+    if (_rangePreset == _PaymentRangePreset.thisMonth) {
+      _startDateFilter = DateTime(today.year, today.month);
+      _endDateFilter = DateTime(today.year, today.month + 1, 0);
+    } else if (_rangePreset == _PaymentRangePreset.previousMonth) {
+      _startDateFilter = DateTime(today.year, today.month - 1);
+      _endDateFilter = DateTime(today.year, today.month, 0);
+    } else if (_rangePreset == _PaymentRangePreset.nextMonth) {
+      _startDateFilter = DateTime(today.year, today.month + 1);
+      _endDateFilter = DateTime(today.year, today.month + 2, 0);
+    }
   }
 
   @override
@@ -134,6 +152,12 @@ class _PaymentsPageState extends State<PaymentsPage> {
             selectedCurrency: _currencyFilter,
             startDate: _startDateFilter,
             endDate: _endDateFilter,
+            selectedRangePreset: _rangePreset,
+            onRangePresetChanged: (value) {
+              _rangePreset = value ?? _PaymentRangePreset.thisMonth;
+              _applyRangePresetDates();
+              _reloadFromStart();
+            },
             onServiceChanged: (value) {
               _serviceAccountIdFilter = value;
               _reloadFromStart();
@@ -143,10 +167,12 @@ class _PaymentsPageState extends State<PaymentsPage> {
               _reloadFromStart();
             },
             onStartDateChanged: (value) {
+              _rangePreset = _PaymentRangePreset.custom;
               _startDateFilter = value;
               _reloadFromStart();
             },
             onEndDateChanged: (value) {
+              _rangePreset = _PaymentRangePreset.custom;
               _endDateFilter = value;
               _reloadFromStart();
             },
@@ -158,8 +184,8 @@ class _PaymentsPageState extends State<PaymentsPage> {
             onClear: () {
               _serviceAccountIdFilter = null;
               _statusFilter = null;
-              _startDateFilter = null;
-              _endDateFilter = null;
+              _rangePreset = _PaymentRangePreset.thisMonth;
+              _applyRangePresetDates();
               _currencyFilter = null;
               _objectNameController.clear();
               _reloadFromStart();
@@ -720,6 +746,8 @@ class _PaymentFilters extends StatelessWidget {
     required this.selectedCurrency,
     required this.startDate,
     required this.endDate,
+    required this.selectedRangePreset,
+    required this.onRangePresetChanged,
     required this.onServiceChanged,
     required this.onStatusChanged,
     required this.onStartDateChanged,
@@ -736,6 +764,8 @@ class _PaymentFilters extends StatelessWidget {
   final String? selectedCurrency;
   final DateTime? startDate;
   final DateTime? endDate;
+  final _PaymentRangePreset selectedRangePreset;
+  final ValueChanged<_PaymentRangePreset?> onRangePresetChanged;
   final ValueChanged<String?> onServiceChanged;
   final ValueChanged<PaymentStatus?> onStatusChanged;
   final ValueChanged<DateTime?> onStartDateChanged;
@@ -865,16 +895,49 @@ class _PaymentFilters extends StatelessWidget {
                 },
               ),
             ),
-            _DateFilterButton(
-              label: 'Desde',
-              value: startDate,
-              onChanged: onStartDateChanged,
+            SizedBox(
+              width: 220,
+              child: DropdownButtonFormField<_PaymentRangePreset>(
+                key: ValueKey(selectedRangePreset),
+                initialValue: selectedRangePreset,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Atajo',
+                  prefixIcon: Icon(Icons.event_outlined),
+                ),
+                items: const [
+                  DropdownMenuItem(
+                    value: _PaymentRangePreset.thisMonth,
+                    child: Text('Este mes'),
+                  ),
+                  DropdownMenuItem(
+                    value: _PaymentRangePreset.previousMonth,
+                    child: Text('Mes anterior'),
+                  ),
+                  DropdownMenuItem(
+                    value: _PaymentRangePreset.nextMonth,
+                    child: Text('Proximo mes'),
+                  ),
+                  DropdownMenuItem(
+                    value: _PaymentRangePreset.custom,
+                    child: Text('Rango personalizado'),
+                  ),
+                ],
+                onChanged: onRangePresetChanged,
+              ),
             ),
-            _DateFilterButton(
-              label: 'Hasta',
-              value: endDate,
-              onChanged: onEndDateChanged,
-            ),
+            if (selectedRangePreset == _PaymentRangePreset.custom)
+              _DateFilterButton(
+                label: 'Desde',
+                value: startDate,
+                onChanged: onStartDateChanged,
+              ),
+            if (selectedRangePreset == _PaymentRangePreset.custom)
+              _DateFilterButton(
+                label: 'Hasta',
+                value: endDate,
+                onChanged: onEndDateChanged,
+              ),
             FilledButton.icon(
               onPressed: onApply,
               icon: const Icon(Icons.search),

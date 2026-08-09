@@ -1,0 +1,262 @@
+diff --git a/app/api/routes/reports.py b/app/api/routes/reports.py
+index 3054215..1680625 100644
+--- a/app/api/routes/reports.py
++++ b/app/api/routes/reports.py
+@@ -118,6 +118,7 @@ def period_summary(
+         paid_total=paid_total,
+         manual_pending_total=manual_pending_total,
+         autopay_pending_total=autopay_pending_total,
++        total_pending=manual_pending_total + autopay_pending_total,
+     )
+ 
+ 
+diff --git a/app/schemas/reports.py b/app/schemas/reports.py
+index 482d66d..8ca1a39 100644
+--- a/app/schemas/reports.py
++++ b/app/schemas/reports.py
+@@ -27,3 +27,4 @@ class PeriodReportSummary(BaseModel):
+     paid_total: Decimal
+     manual_pending_total: Decimal
+     autopay_pending_total: Decimal
++    total_pending: Decimal
+diff --git a/app/tests/test_payment_generation.py b/app/tests/test_payment_generation.py
+index e221faa..e900fdd 100644
+--- a/app/tests/test_payment_generation.py
++++ b/app/tests/test_payment_generation.py
+@@ -591,3 +591,4 @@ def test_period_summary_groups_paid_manual_pending_and_autopay(session: Session)
+     assert summary.paid_total == Decimal("80.00")
+     assert summary.manual_pending_total == Decimal("40.00")
+     assert summary.autopay_pending_total == Decimal("60.00")
++    assert summary.total_pending == Decimal("100.00")
+diff --git a/mobile/lib/features/payments/presentation/payments_page.dart b/mobile/lib/features/payments/presentation/payments_page.dart
+index 0b6ad49..b455204 100644
+--- a/mobile/lib/features/payments/presentation/payments_page.dart
++++ b/mobile/lib/features/payments/presentation/payments_page.dart
+@@ -18,6 +18,8 @@ import '../../services/data/service_account.dart';
+ import 'one_time_payment_dialog.dart';
+ import 'payment_card.dart';
+ 
++enum _PaymentRangePreset { thisMonth, previousMonth, nextMonth, custom }
++
+ class PaymentsPage extends StatefulWidget {
+   const PaymentsPage({super.key});
+ 
+@@ -32,6 +34,7 @@ class _PaymentsPageState extends State<PaymentsPage> {
+   String? _serviceAccountIdFilter;
+   DateTime? _startDateFilter;
+   DateTime? _endDateFilter;
++  _PaymentRangePreset _rangePreset = _PaymentRangePreset.thisMonth;
+   String? _currencyFilter;
+   int _pageOffset = 0;
+   static const _pageSize = 90;
+@@ -43,6 +46,7 @@ class _PaymentsPageState extends State<PaymentsPage> {
+   @override
+   void initState() {
+     super.initState();
++    _applyRangePresetDates();
+     _future = Future.value(const []);
+     _servicesFuture = Future.value(const []);
+   }
+@@ -85,6 +89,20 @@ class _PaymentsPageState extends State<PaymentsPage> {
+     _load();
+   }
+ 
++  void _applyRangePresetDates() {
++    final today = dateOnly(DateTime.now());
++    if (_rangePreset == _PaymentRangePreset.thisMonth) {
++      _startDateFilter = DateTime(today.year, today.month);
++      _endDateFilter = DateTime(today.year, today.month + 1, 0);
++    } else if (_rangePreset == _PaymentRangePreset.previousMonth) {
++      _startDateFilter = DateTime(today.year, today.month - 1);
++      _endDateFilter = DateTime(today.year, today.month, 0);
++    } else if (_rangePreset == _PaymentRangePreset.nextMonth) {
++      _startDateFilter = DateTime(today.year, today.month + 1);
++      _endDateFilter = DateTime(today.year, today.month + 2, 0);
++    }
++  }
++
+   @override
+   Widget build(BuildContext context) {
+     return Scaffold(
+@@ -134,6 +152,12 @@ class _PaymentsPageState extends State<PaymentsPage> {
+             selectedCurrency: _currencyFilter,
+             startDate: _startDateFilter,
+             endDate: _endDateFilter,
++            selectedRangePreset: _rangePreset,
++            onRangePresetChanged: (value) {
++              _rangePreset = value ?? _PaymentRangePreset.thisMonth;
++              _applyRangePresetDates();
++              _reloadFromStart();
++            },
+             onServiceChanged: (value) {
+               _serviceAccountIdFilter = value;
+               _reloadFromStart();
+@@ -143,10 +167,12 @@ class _PaymentsPageState extends State<PaymentsPage> {
+               _reloadFromStart();
+             },
+             onStartDateChanged: (value) {
++              _rangePreset = _PaymentRangePreset.custom;
+               _startDateFilter = value;
+               _reloadFromStart();
+             },
+             onEndDateChanged: (value) {
++              _rangePreset = _PaymentRangePreset.custom;
+               _endDateFilter = value;
+               _reloadFromStart();
+             },
+@@ -158,8 +184,8 @@ class _PaymentsPageState extends State<PaymentsPage> {
+             onClear: () {
+               _serviceAccountIdFilter = null;
+               _statusFilter = null;
+-              _startDateFilter = null;
+-              _endDateFilter = null;
++              _rangePreset = _PaymentRangePreset.thisMonth;
++              _applyRangePresetDates();
+               _currencyFilter = null;
+               _objectNameController.clear();
+               _reloadFromStart();
+@@ -720,6 +746,8 @@ class _PaymentFilters extends StatelessWidget {
+     required this.selectedCurrency,
+     required this.startDate,
+     required this.endDate,
++    required this.selectedRangePreset,
++    required this.onRangePresetChanged,
+     required this.onServiceChanged,
+     required this.onStatusChanged,
+     required this.onStartDateChanged,
+@@ -736,6 +764,8 @@ class _PaymentFilters extends StatelessWidget {
+   final String? selectedCurrency;
+   final DateTime? startDate;
+   final DateTime? endDate;
++  final _PaymentRangePreset selectedRangePreset;
++  final ValueChanged<_PaymentRangePreset?> onRangePresetChanged;
+   final ValueChanged<String?> onServiceChanged;
+   final ValueChanged<PaymentStatus?> onStatusChanged;
+   final ValueChanged<DateTime?> onStartDateChanged;
+@@ -865,16 +895,49 @@ class _PaymentFilters extends StatelessWidget {
+                 },
+               ),
+             ),
+-            _DateFilterButton(
+-              label: 'Desde',
+-              value: startDate,
+-              onChanged: onStartDateChanged,
+-            ),
+-            _DateFilterButton(
+-              label: 'Hasta',
+-              value: endDate,
+-              onChanged: onEndDateChanged,
++            SizedBox(
++              width: 220,
++              child: DropdownButtonFormField<_PaymentRangePreset>(
++                key: ValueKey(selectedRangePreset),
++                initialValue: selectedRangePreset,
++                isExpanded: true,
++                decoration: const InputDecoration(
++                  labelText: 'Atajo',
++                  prefixIcon: Icon(Icons.event_outlined),
++                ),
++                items: const [
++                  DropdownMenuItem(
++                    value: _PaymentRangePreset.thisMonth,
++                    child: Text('Este mes'),
++                  ),
++                  DropdownMenuItem(
++                    value: _PaymentRangePreset.previousMonth,
++                    child: Text('Mes anterior'),
++                  ),
++                  DropdownMenuItem(
++                    value: _PaymentRangePreset.nextMonth,
++                    child: Text('Proximo mes'),
++                  ),
++                  DropdownMenuItem(
++                    value: _PaymentRangePreset.custom,
++                    child: Text('Rango personalizado'),
++                  ),
++                ],
++                onChanged: onRangePresetChanged,
++              ),
+             ),
++            if (selectedRangePreset == _PaymentRangePreset.custom)
++              _DateFilterButton(
++                label: 'Desde',
++                value: startDate,
++                onChanged: onStartDateChanged,
++              ),
++            if (selectedRangePreset == _PaymentRangePreset.custom)
++              _DateFilterButton(
++                label: 'Hasta',
++                value: endDate,
++                onChanged: onEndDateChanged,
++              ),
+             FilledButton.icon(
+               onPressed: onApply,
+               icon: const Icon(Icons.search),
+diff --git a/mobile/lib/features/reports/data/reports_api.dart b/mobile/lib/features/reports/data/reports_api.dart
+index 8c730cb..e0896df 100644
+--- a/mobile/lib/features/reports/data/reports_api.dart
++++ b/mobile/lib/features/reports/data/reports_api.dart
+@@ -368,6 +368,8 @@ class PeriodReportSummary {
+   final double manualPendingTotal;
+   final double autopayPendingTotal;
+ 
++  double get totalPending => manualPendingTotal + autopayPendingTotal;
++
+   factory PeriodReportSummary.fromJson(Map<String, dynamic> json) {
+     return PeriodReportSummary(
+       startDate: DateTime.parse(json['start_date'] as String),
+@@ -397,6 +399,7 @@ class PeriodReportSummary {
+       'paid_total': paidTotal,
+       'manual_pending_total': manualPendingTotal,
+       'autopay_pending_total': autopayPendingTotal,
++      'total_pending': totalPending,
+     };
+   }
+ }
+diff --git a/mobile/lib/features/reports/presentation/reports_page.dart b/mobile/lib/features/reports/presentation/reports_page.dart
+index 598d389..4a0c6f6 100644
+--- a/mobile/lib/features/reports/presentation/reports_page.dart
++++ b/mobile/lib/features/reports/presentation/reports_page.dart
+@@ -435,6 +435,13 @@ class _SummaryResult extends StatelessWidget {
+           currency: summary.currency,
+           icon: Icons.account_balance_wallet_outlined,
+         ),
++        const Divider(height: 24),
++        _SummaryAmountRow(
++          label: 'Total pendiente',
++          value: summary.totalPending,
++          currency: summary.currency,
++          icon: Icons.calculate_outlined,
++        ),
+         const SizedBox(height: 12),
+         Wrap(
+           spacing: 8,
+@@ -573,6 +580,7 @@ String _summaryCsv(PeriodReportSummary summary) {
+     'cuanto_he_pagado,${formatAmount(summary.paidTotal)},${summary.currency}',
+     'cuanto_me_falta_por_pagar,${formatAmount(summary.manualPendingTotal)},${summary.currency}',
+     'pendiente_por_domiciliacion,${formatAmount(summary.autopayPendingTotal)},${summary.currency}',
++    'total_pendiente,${formatAmount(summary.totalPending)},${summary.currency}',
+   ];
+   return rows.join('\n');
+ }
+@@ -590,6 +598,7 @@ String _summaryTsv(PeriodReportSummary summary) {
+     'cuanto_he_pagado\t${formatAmount(summary.paidTotal)}\t${summary.currency}',
+     'cuanto_me_falta_por_pagar\t${formatAmount(summary.manualPendingTotal)}\t${summary.currency}',
+     'pendiente_por_domiciliacion\t${formatAmount(summary.autopayPendingTotal)}\t${summary.currency}',
++    'total_pendiente\t${formatAmount(summary.totalPending)}\t${summary.currency}',
+   ];
+   return rows.join('\n');
+ }
+diff --git a/mobile/test/reports_api_test.dart b/mobile/test/reports_api_test.dart
+index a6c875b..f7a277b 100644
+--- a/mobile/test/reports_api_test.dart
++++ b/mobile/test/reports_api_test.dart
+@@ -75,6 +75,8 @@ void main() {
+     expect(summary.paidTotal, 90);
+     expect(summary.manualPendingTotal, 200);
+     expect(summary.autopayPendingTotal, 300);
++    expect(summary.totalPending, 500);
++    expect(summary.toJson()['total_pending'], 500);
+   });
+ }
+ 

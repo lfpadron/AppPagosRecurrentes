@@ -27,3 +27,4 @@ class PeriodReportSummary(BaseModel):
     paid_total: Decimal
     manual_pending_total: Decimal
     autopay_pending_total: Decimal
+    total_pending: Decimal
