@@ -41,17 +41,31 @@ class ReportsApi {
         currency: normalizedCurrency,
       );
     }
-    final data =
-        await _apiClient!.getJson('/reports/period-summary', {
-              'start_date': isoDate(startDate),
-              'end_date': isoDate(endDate),
-              'service_account_id': serviceAccountId,
-              'object_name': objectName,
-              'provider_name': providerName,
-              'currency': normalizedCurrency,
-            })
-            as Map<String, dynamic>;
-    return PeriodReportSummary.fromJson(data);
+    final apiClient = _apiClient!;
+    try {
+      final data =
+          await apiClient.getJson('/reports/period-summary', {
+                'start_date': isoDate(startDate),
+                'end_date': isoDate(endDate),
+                'service_account_id': serviceAccountId,
+                'object_name': objectName,
+                'provider_name': providerName,
+                'currency': normalizedCurrency,
+              })
+              as Map<String, dynamic>;
+      return PeriodReportSummary.fromJson(data);
+    } on ApiException catch (error) {
+      if (error.statusCode != 404) rethrow;
+      return _remotePeriodSummaryFromPayments(
+        apiClient,
+        startDate: startDate,
+        endDate: endDate,
+        serviceAccountId: serviceAccountId,
+        objectName: objectName,
+        providerName: providerName,
+        currency: normalizedCurrency,
+      );
+    }
   }
 
   Future<ReportSummary> paidSummary({
@@ -137,6 +151,68 @@ class ReportsApi {
             as Map<String, dynamic>;
     return ReportSummary.fromJson(data);
   }
+}
+
+Future<PeriodReportSummary> _remotePeriodSummaryFromPayments(
+  ApiClient apiClient, {
+  required DateTime startDate,
+  required DateTime endDate,
+  required String? serviceAccountId,
+  required String? objectName,
+  required String? providerName,
+  required String currency,
+}) async {
+  const pageSize = 90;
+  final payments = <PaymentInstance>[];
+  var offset = 0;
+
+  while (true) {
+    final query = {
+      'start_date': isoDate(startDate),
+      'end_date': isoDate(endDate),
+      'service_account_id': serviceAccountId,
+      'object_name': objectName,
+      'provider_name': providerName,
+      'currency': currency,
+      'include_cancelled': false,
+      'limit': pageSize,
+      'offset': offset,
+    };
+    final data =
+        await apiClient.getJsonCached(
+              '/payments',
+              query,
+              cacheKey: _reportsCacheKey('period-payments', query),
+              fallbackCacheKey: 'period-payments:last',
+            )
+            as List<dynamic>;
+    final page = data
+        .map((item) => PaymentInstance.fromJson(item as Map<String, dynamic>))
+        .toList();
+    payments.addAll(page);
+    if (page.length < pageSize) break;
+    offset += pageSize;
+  }
+
+  return _periodSummaryFromPayments(
+    payments,
+    startDate: startDate,
+    endDate: endDate,
+    serviceAccountId: serviceAccountId,
+    objectName: objectName,
+    providerName: providerName,
+    currency: currency,
+  );
+}
+
+String _reportsCacheKey(String prefix, Map<String, Object?> query) {
+  final entries =
+      query.entries
+          .where((entry) => entry.value != null)
+          .map((entry) => '${entry.key}=${entry.value}')
+          .toList()
+        ..sort();
+  return '$prefix:${entries.join('&')}';
 }
 
 PeriodReportSummary _periodSummaryFromPayments(
