@@ -11,6 +11,7 @@ import '../../../shared/export/export_format.dart';
 import '../../../shared/formatters.dart';
 import '../../../shared/service_currency_options.dart';
 import '../../../shared/widgets/api_error_view.dart';
+import '../../payments/data/payment_instance.dart';
 import '../../reports/data/reports_api.dart';
 import '../../services/data/service_account.dart';
 
@@ -61,7 +62,9 @@ class _ReportsPageState extends State<ReportsPage> {
     super.didChangeDependencies();
     if (_loaded) return;
     _loaded = true;
-    _servicesFuture = DependenciesScope.of(context).servicesApi.listAllServices();
+    _servicesFuture = DependenciesScope.of(
+      context,
+    ).servicesApi.listAllServices();
     _servicesFuture.then((services) {
       if (!mounted) return;
       final nextCurrency = _preferredCurrencyFor(services);
@@ -183,10 +186,7 @@ class _ReportsPageState extends State<ReportsPage> {
                         prefixIcon: Icon(Icons.home_repair_service_outlined),
                       ),
                       items: [
-                        const DropdownMenuItem(
-                          value: '',
-                          child: Text('Todos'),
-                        ),
+                        const DropdownMenuItem(value: '', child: Text('Todos')),
                         ...services.map(
                           (service) => DropdownMenuItem(
                             value: service.id,
@@ -376,14 +376,23 @@ class _ReportSection extends StatelessWidget {
   }
 }
 
-class _SummaryResult extends StatelessWidget {
+class _SummaryResult extends StatefulWidget {
   const _SummaryResult({required this.snapshot, required this.onRetry});
 
   final AsyncSnapshot<PeriodReportSummary> snapshot;
   final VoidCallback onRetry;
 
   @override
+  State<_SummaryResult> createState() => _SummaryResultState();
+}
+
+class _SummaryResultState extends State<_SummaryResult> {
+  _ReportExportType _exportType = _ReportExportType.totals;
+  bool _exporting = false;
+
+  @override
   Widget build(BuildContext context) {
+    final snapshot = widget.snapshot;
     if (snapshot.connectionState == ConnectionState.waiting) {
       return const Padding(
         padding: EdgeInsets.all(20),
@@ -394,7 +403,7 @@ class _SummaryResult extends StatelessWidget {
       final error = snapshot.error;
       return ApiErrorView(
         message: error is ApiException ? error.message : error.toString(),
-        onRetry: onRetry,
+        onRetry: widget.onRetry,
       );
     }
     final summary = snapshot.data!;
@@ -443,54 +452,138 @@ class _SummaryResult extends StatelessWidget {
           icon: Icons.calculate_outlined,
         ),
         const SizedBox(height: 12),
+        DropdownButtonFormField<_ReportExportType>(
+          initialValue: _exportType,
+          isExpanded: true,
+          decoration: const InputDecoration(
+            labelText: 'Reporte a descargar',
+            prefixIcon: Icon(Icons.description_outlined),
+          ),
+          items: const [
+            DropdownMenuItem(
+              value: _ReportExportType.totals,
+              child: Text('Totales'),
+            ),
+            DropdownMenuItem(
+              value: _ReportExportType.details,
+              child: Text('Detalle de pagos'),
+            ),
+          ],
+          onChanged: _exporting
+              ? null
+              : (value) {
+                  if (value == null) return;
+                  setState(() => _exportType = value);
+                },
+        ),
+        const SizedBox(height: 12),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
             OutlinedButton.icon(
-              onPressed: () => _showExport(
-                context,
-                format: _ReportExportFormat.excel,
-                summary: summary,
-              ),
+              onPressed: _exporting
+                  ? null
+                  : () => _export(
+                      context,
+                      format: _ReportExportFormat.excel,
+                      summary: summary,
+                    ),
               icon: const Icon(Icons.table_view_outlined),
               label: const Text('Excel'),
             ),
             OutlinedButton.icon(
-              onPressed: () => _showExport(
-                context,
-                format: _ReportExportFormat.csv,
-                summary: summary,
-              ),
+              onPressed: _exporting
+                  ? null
+                  : () => _export(
+                      context,
+                      format: _ReportExportFormat.csv,
+                      summary: summary,
+                    ),
               icon: const Icon(Icons.text_snippet_outlined),
               label: const Text('CSV'),
             ),
             OutlinedButton.icon(
-              onPressed: () => _showExport(
-                context,
-                format: _ReportExportFormat.json,
-                summary: summary,
-              ),
+              onPressed: _exporting
+                  ? null
+                  : () => _export(
+                      context,
+                      format: _ReportExportFormat.json,
+                      summary: summary,
+                    ),
               icon: const Icon(Icons.data_object_outlined),
               label: const Text('JSON'),
             ),
           ],
         ),
+        if (_exporting) ...[
+          const SizedBox(height: 12),
+          const LinearProgressIndicator(),
+        ],
       ],
     );
+  }
+
+  Future<void> _export(
+    BuildContext context, {
+    required _ReportExportFormat format,
+    required PeriodReportSummary summary,
+  }) async {
+    final exportType = _exportType;
+    setState(() => _exporting = true);
+    try {
+      final payments = exportType == _ReportExportType.details
+          ? await DependenciesScope.of(context).reportsApi.periodDetails(
+              startDate: summary.startDate,
+              endDate: summary.endDate,
+              currency: summary.currency,
+              serviceAccountId: summary.serviceAccountId,
+              objectName: summary.objectName,
+              providerName: summary.providerName,
+            )
+          : null;
+      if (!context.mounted) return;
+      await _showExport(
+        context,
+        format: format,
+        summary: summary,
+        payments: payments,
+      );
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'No se pudo exportar el reporte: '
+            '${error is ApiException ? error.message : error}',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
   }
 
   Future<void> _showExport(
     BuildContext context, {
     required _ReportExportFormat format,
     required PeriodReportSummary summary,
+    List<PaymentInstance>? payments,
   }) async {
     final rawContent = switch (format) {
-      _ReportExportFormat.json => const JsonEncoder.withIndent(
-        '  ',
-      ).convert(summary.toJson()),
-      _ReportExportFormat.csv => _summaryCsv(summary),
-      _ReportExportFormat.excel => _summaryTsv(summary),
+      _ReportExportFormat.json => const JsonEncoder.withIndent('  ').convert(
+        payments == null
+            ? summary.toJson()
+            : payments.map((payment) => payment.toJson()).toList(),
+      ),
+      _ReportExportFormat.csv =>
+        payments == null
+            ? _summaryCsv(summary)
+            : _paymentsDelimited(payments, ','),
+      _ReportExportFormat.excel =>
+        payments == null
+            ? _summaryTsv(summary)
+            : _paymentsDelimited(payments, '\t'),
     };
     final label = switch (format) {
       _ReportExportFormat.json => 'JSON',
@@ -510,9 +603,12 @@ class _SummaryResult extends StatelessWidget {
     final content = format == _ReportExportFormat.json
         ? rawContent
         : withUtf8Bom(rawContent);
+    final reportName = payments == null
+        ? 'reporte_periodo'
+        : 'reporte_periodo_detalle';
     final downloaded = await downloadTextFile(
       fileName: exportFileName(
-        'reporte_periodo_${summary.currency}_${isoDate(summary.startDate)}_${isoDate(summary.endDate)}',
+        '${reportName}_${summary.currency}_${isoDate(summary.startDate)}_${isoDate(summary.endDate)}',
         extension,
       ),
       content: content,
@@ -522,7 +618,11 @@ class _SummaryResult extends StatelessWidget {
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Export $label - Reporte de periodo'),
+        title: Text(
+          payments == null
+              ? 'Export $label - Reporte de periodo'
+              : 'Export $label - Detalle de pagos',
+        ),
         content: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 680, maxHeight: 520),
           child: SingleChildScrollView(child: SelectableText(content)),
@@ -566,6 +666,74 @@ class _SummaryAmountRow extends StatelessWidget {
 }
 
 enum _ReportExportFormat { excel, csv, json }
+
+enum _ReportExportType { totals, details }
+
+String _paymentsDelimited(List<PaymentInstance> payments, String separator) {
+  final rows = <List<Object?>>[
+    [
+      'id',
+      'servicio_id',
+      'tipo',
+      'estado',
+      'predio_objeto',
+      'servicio',
+      'proveedor',
+      'numero_servicio',
+      'fecha_corte',
+      'fecha_limite',
+      'moneda',
+      'monto_estimado',
+      'monto_pagado',
+      'fecha_pago',
+      'domiciliado',
+      'cuenta_cargo',
+      'metodo_pago',
+      'comprobante_id',
+      'notas',
+    ],
+    for (final payment in payments)
+      [
+        payment.id,
+        payment.serviceAccountId,
+        payment.paymentType.value,
+        payment.status.value,
+        payment.objectName,
+        payment.serviceName,
+        payment.providerName,
+        payment.serviceNumber,
+        payment.cutoffDate == null ? null : isoDate(payment.cutoffDate!),
+        isoDate(payment.dueDate),
+        payment.currency,
+        payment.estimatedAmount == null
+            ? null
+            : formatAmount(payment.estimatedAmount),
+        payment.paidAmount == null ? null : formatAmount(payment.paidAmount),
+        payment.paidAt == null ? null : isoDate(payment.paidAt!),
+        payment.isAutopay,
+        payment.chargeAccount,
+        payment.paymentMethod,
+        payment.receiptFileId,
+        payment.notes,
+      ],
+  ];
+  return rows
+      .map((row) {
+        return row
+            .map((value) {
+              final text = value?.toString() ?? '';
+              if (text.contains(separator) ||
+                  text.contains('"') ||
+                  text.contains('\n') ||
+                  text.contains('\r')) {
+                return '"${text.replaceAll('"', '""')}"';
+              }
+              return text;
+            })
+            .join(separator);
+      })
+      .join('\n');
+}
 
 String _summaryCsv(PeriodReportSummary summary) {
   final rows = [

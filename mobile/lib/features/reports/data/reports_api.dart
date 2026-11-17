@@ -10,6 +10,64 @@ class ReportsApi {
   final ApiClient? _apiClient;
   final LocalAppDatabase? _localDatabase;
 
+  Future<List<PaymentInstance>> periodDetails({
+    required DateTime startDate,
+    required DateTime endDate,
+    required String currency,
+    String? serviceAccountId,
+    String? objectName,
+    String? providerName,
+  }) async {
+    const pageSize = 90;
+    final normalizedCurrency = currency.trim().toUpperCase();
+    final payments = <PaymentInstance>[];
+    final localDatabase = _localDatabase;
+    var offset = 0;
+
+    while (true) {
+      final List<PaymentInstance> page;
+      if (localDatabase != null) {
+        page = await localDatabase.listPayments(
+          startDate: startDate,
+          endDate: endDate,
+          serviceAccountId: serviceAccountId,
+          objectName: objectName,
+          providerName: providerName,
+          currency: normalizedCurrency,
+          includeCancelled: false,
+          limit: pageSize,
+          offset: offset,
+        );
+      } else {
+        final data =
+            await _apiClient!.getJson('/payments', {
+                  'start_date': isoDate(startDate),
+                  'end_date': isoDate(endDate),
+                  'service_account_id': serviceAccountId,
+                  'object_name': objectName,
+                  'provider_name': providerName,
+                  'currency': normalizedCurrency,
+                  'include_cancelled': false,
+                  'limit': pageSize,
+                  'offset': offset,
+                })
+                as List<dynamic>;
+        page = data
+            .map(
+              (item) => PaymentInstance.fromJson(item as Map<String, dynamic>),
+            )
+            .toList();
+      }
+      payments.addAll(
+        page.where((payment) => !_isExcludedFromPeriodReport(payment)),
+      );
+      if (page.length < pageSize) break;
+      offset += pageSize;
+    }
+
+    return payments;
+  }
+
   Future<PeriodReportSummary> periodSummary({
     required DateTime startDate,
     required DateTime endDate,

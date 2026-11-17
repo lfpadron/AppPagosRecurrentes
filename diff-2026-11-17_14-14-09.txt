@@ -1,0 +1,717 @@
+diff --git a/mobile/lib/features/reports/data/reports_api.dart b/mobile/lib/features/reports/data/reports_api.dart
+index e0896df..28be513 100644
+--- a/mobile/lib/features/reports/data/reports_api.dart
++++ b/mobile/lib/features/reports/data/reports_api.dart
+@@ -10,6 +10,64 @@ class ReportsApi {
+   final ApiClient? _apiClient;
+   final LocalAppDatabase? _localDatabase;
+ 
++  Future<List<PaymentInstance>> periodDetails({
++    required DateTime startDate,
++    required DateTime endDate,
++    required String currency,
++    String? serviceAccountId,
++    String? objectName,
++    String? providerName,
++  }) async {
++    const pageSize = 90;
++    final normalizedCurrency = currency.trim().toUpperCase();
++    final payments = <PaymentInstance>[];
++    final localDatabase = _localDatabase;
++    var offset = 0;
++
++    while (true) {
++      final List<PaymentInstance> page;
++      if (localDatabase != null) {
++        page = await localDatabase.listPayments(
++          startDate: startDate,
++          endDate: endDate,
++          serviceAccountId: serviceAccountId,
++          objectName: objectName,
++          providerName: providerName,
++          currency: normalizedCurrency,
++          includeCancelled: false,
++          limit: pageSize,
++          offset: offset,
++        );
++      } else {
++        final data =
++            await _apiClient!.getJson('/payments', {
++                  'start_date': isoDate(startDate),
++                  'end_date': isoDate(endDate),
++                  'service_account_id': serviceAccountId,
++                  'object_name': objectName,
++                  'provider_name': providerName,
++                  'currency': normalizedCurrency,
++                  'include_cancelled': false,
++                  'limit': pageSize,
++                  'offset': offset,
++                })
++                as List<dynamic>;
++        page = data
++            .map(
++              (item) => PaymentInstance.fromJson(item as Map<String, dynamic>),
++            )
++            .toList();
++      }
++      payments.addAll(
++        page.where((payment) => !_isExcludedFromPeriodReport(payment)),
++      );
++      if (page.length < pageSize) break;
++      offset += pageSize;
++    }
++
++    return payments;
++  }
++
+   Future<PeriodReportSummary> periodSummary({
+     required DateTime startDate,
+     required DateTime endDate,
+diff --git a/mobile/lib/features/reports/presentation/reports_page.dart b/mobile/lib/features/reports/presentation/reports_page.dart
+index 4a0c6f6..f251776 100644
+--- a/mobile/lib/features/reports/presentation/reports_page.dart
++++ b/mobile/lib/features/reports/presentation/reports_page.dart
+@@ -11,6 +11,7 @@ import '../../../shared/export/export_format.dart';
+ import '../../../shared/formatters.dart';
+ import '../../../shared/service_currency_options.dart';
+ import '../../../shared/widgets/api_error_view.dart';
++import '../../payments/data/payment_instance.dart';
+ import '../../reports/data/reports_api.dart';
+ import '../../services/data/service_account.dart';
+ 
+@@ -61,7 +62,9 @@ class _ReportsPageState extends State<ReportsPage> {
+     super.didChangeDependencies();
+     if (_loaded) return;
+     _loaded = true;
+-    _servicesFuture = DependenciesScope.of(context).servicesApi.listAllServices();
++    _servicesFuture = DependenciesScope.of(
++      context,
++    ).servicesApi.listAllServices();
+     _servicesFuture.then((services) {
+       if (!mounted) return;
+       final nextCurrency = _preferredCurrencyFor(services);
+@@ -183,10 +186,7 @@ class _ReportsPageState extends State<ReportsPage> {
+                         prefixIcon: Icon(Icons.home_repair_service_outlined),
+                       ),
+                       items: [
+-                        const DropdownMenuItem(
+-                          value: '',
+-                          child: Text('Todos'),
+-                        ),
++                        const DropdownMenuItem(value: '', child: Text('Todos')),
+                         ...services.map(
+                           (service) => DropdownMenuItem(
+                             value: service.id,
+@@ -376,14 +376,23 @@ class _ReportSection extends StatelessWidget {
+   }
+ }
+ 
+-class _SummaryResult extends StatelessWidget {
++class _SummaryResult extends StatefulWidget {
+   const _SummaryResult({required this.snapshot, required this.onRetry});
+ 
+   final AsyncSnapshot<PeriodReportSummary> snapshot;
+   final VoidCallback onRetry;
+ 
++  @override
++  State<_SummaryResult> createState() => _SummaryResultState();
++}
++
++class _SummaryResultState extends State<_SummaryResult> {
++  _ReportExportType _exportType = _ReportExportType.totals;
++  bool _exporting = false;
++
+   @override
+   Widget build(BuildContext context) {
++    final snapshot = widget.snapshot;
+     if (snapshot.connectionState == ConnectionState.waiting) {
+       return const Padding(
+         padding: EdgeInsets.all(20),
+@@ -394,7 +403,7 @@ class _SummaryResult extends StatelessWidget {
+       final error = snapshot.error;
+       return ApiErrorView(
+         message: error is ApiException ? error.message : error.toString(),
+-        onRetry: onRetry,
++        onRetry: widget.onRetry,
+       );
+     }
+     final summary = snapshot.data!;
+@@ -443,54 +452,138 @@ class _SummaryResult extends StatelessWidget {
+           icon: Icons.calculate_outlined,
+         ),
+         const SizedBox(height: 12),
++        DropdownButtonFormField<_ReportExportType>(
++          initialValue: _exportType,
++          isExpanded: true,
++          decoration: const InputDecoration(
++            labelText: 'Reporte a descargar',
++            prefixIcon: Icon(Icons.description_outlined),
++          ),
++          items: const [
++            DropdownMenuItem(
++              value: _ReportExportType.totals,
++              child: Text('Totales'),
++            ),
++            DropdownMenuItem(
++              value: _ReportExportType.details,
++              child: Text('Detalle de pagos'),
++            ),
++          ],
++          onChanged: _exporting
++              ? null
++              : (value) {
++                  if (value == null) return;
++                  setState(() => _exportType = value);
++                },
++        ),
++        const SizedBox(height: 12),
+         Wrap(
+           spacing: 8,
+           runSpacing: 8,
+           children: [
+             OutlinedButton.icon(
+-              onPressed: () => _showExport(
+-                context,
+-                format: _ReportExportFormat.excel,
+-                summary: summary,
+-              ),
++              onPressed: _exporting
++                  ? null
++                  : () => _export(
++                      context,
++                      format: _ReportExportFormat.excel,
++                      summary: summary,
++                    ),
+               icon: const Icon(Icons.table_view_outlined),
+               label: const Text('Excel'),
+             ),
+             OutlinedButton.icon(
+-              onPressed: () => _showExport(
+-                context,
+-                format: _ReportExportFormat.csv,
+-                summary: summary,
+-              ),
++              onPressed: _exporting
++                  ? null
++                  : () => _export(
++                      context,
++                      format: _ReportExportFormat.csv,
++                      summary: summary,
++                    ),
+               icon: const Icon(Icons.text_snippet_outlined),
+               label: const Text('CSV'),
+             ),
+             OutlinedButton.icon(
+-              onPressed: () => _showExport(
+-                context,
+-                format: _ReportExportFormat.json,
+-                summary: summary,
+-              ),
++              onPressed: _exporting
++                  ? null
++                  : () => _export(
++                      context,
++                      format: _ReportExportFormat.json,
++                      summary: summary,
++                    ),
+               icon: const Icon(Icons.data_object_outlined),
+               label: const Text('JSON'),
+             ),
+           ],
+         ),
++        if (_exporting) ...[
++          const SizedBox(height: 12),
++          const LinearProgressIndicator(),
++        ],
+       ],
+     );
+   }
+ 
++  Future<void> _export(
++    BuildContext context, {
++    required _ReportExportFormat format,
++    required PeriodReportSummary summary,
++  }) async {
++    final exportType = _exportType;
++    setState(() => _exporting = true);
++    try {
++      final payments = exportType == _ReportExportType.details
++          ? await DependenciesScope.of(context).reportsApi.periodDetails(
++              startDate: summary.startDate,
++              endDate: summary.endDate,
++              currency: summary.currency,
++              serviceAccountId: summary.serviceAccountId,
++              objectName: summary.objectName,
++              providerName: summary.providerName,
++            )
++          : null;
++      if (!context.mounted) return;
++      await _showExport(
++        context,
++        format: format,
++        summary: summary,
++        payments: payments,
++      );
++    } catch (error) {
++      if (!context.mounted) return;
++      ScaffoldMessenger.of(context).showSnackBar(
++        SnackBar(
++          content: Text(
++            'No se pudo exportar el reporte: '
++            '${error is ApiException ? error.message : error}',
++          ),
++        ),
++      );
++    } finally {
++      if (mounted) setState(() => _exporting = false);
++    }
++  }
++
+   Future<void> _showExport(
+     BuildContext context, {
+     required _ReportExportFormat format,
+     required PeriodReportSummary summary,
++    List<PaymentInstance>? payments,
+   }) async {
+     final rawContent = switch (format) {
+-      _ReportExportFormat.json => const JsonEncoder.withIndent(
+-        '  ',
+-      ).convert(summary.toJson()),
+-      _ReportExportFormat.csv => _summaryCsv(summary),
+-      _ReportExportFormat.excel => _summaryTsv(summary),
++      _ReportExportFormat.json => const JsonEncoder.withIndent('  ').convert(
++        payments == null
++            ? summary.toJson()
++            : payments.map((payment) => payment.toJson()).toList(),
++      ),
++      _ReportExportFormat.csv =>
++        payments == null
++            ? _summaryCsv(summary)
++            : _paymentsDelimited(payments, ','),
++      _ReportExportFormat.excel =>
++        payments == null
++            ? _summaryTsv(summary)
++            : _paymentsDelimited(payments, '\t'),
+     };
+     final label = switch (format) {
+       _ReportExportFormat.json => 'JSON',
+@@ -510,9 +603,12 @@ class _SummaryResult extends StatelessWidget {
+     final content = format == _ReportExportFormat.json
+         ? rawContent
+         : withUtf8Bom(rawContent);
++    final reportName = payments == null
++        ? 'reporte_periodo'
++        : 'reporte_periodo_detalle';
+     final downloaded = await downloadTextFile(
+       fileName: exportFileName(
+-        'reporte_periodo_${summary.currency}_${isoDate(summary.startDate)}_${isoDate(summary.endDate)}',
++        '${reportName}_${summary.currency}_${isoDate(summary.startDate)}_${isoDate(summary.endDate)}',
+         extension,
+       ),
+       content: content,
+@@ -522,7 +618,11 @@ class _SummaryResult extends StatelessWidget {
+     await showDialog<void>(
+       context: context,
+       builder: (context) => AlertDialog(
+-        title: Text('Export $label - Reporte de periodo'),
++        title: Text(
++          payments == null
++              ? 'Export $label - Reporte de periodo'
++              : 'Export $label - Detalle de pagos',
++        ),
+         content: ConstrainedBox(
+           constraints: const BoxConstraints(maxWidth: 680, maxHeight: 520),
+           child: SingleChildScrollView(child: SelectableText(content)),
+@@ -567,6 +667,74 @@ class _SummaryAmountRow extends StatelessWidget {
+ 
+ enum _ReportExportFormat { excel, csv, json }
+ 
++enum _ReportExportType { totals, details }
++
++String _paymentsDelimited(List<PaymentInstance> payments, String separator) {
++  final rows = <List<Object?>>[
++    [
++      'id',
++      'servicio_id',
++      'tipo',
++      'estado',
++      'predio_objeto',
++      'servicio',
++      'proveedor',
++      'numero_servicio',
++      'fecha_corte',
++      'fecha_limite',
++      'moneda',
++      'monto_estimado',
++      'monto_pagado',
++      'fecha_pago',
++      'domiciliado',
++      'cuenta_cargo',
++      'metodo_pago',
++      'comprobante_id',
++      'notas',
++    ],
++    for (final payment in payments)
++      [
++        payment.id,
++        payment.serviceAccountId,
++        payment.paymentType.value,
++        payment.status.value,
++        payment.objectName,
++        payment.serviceName,
++        payment.providerName,
++        payment.serviceNumber,
++        payment.cutoffDate == null ? null : isoDate(payment.cutoffDate!),
++        isoDate(payment.dueDate),
++        payment.currency,
++        payment.estimatedAmount == null
++            ? null
++            : formatAmount(payment.estimatedAmount),
++        payment.paidAmount == null ? null : formatAmount(payment.paidAmount),
++        payment.paidAt == null ? null : isoDate(payment.paidAt!),
++        payment.isAutopay,
++        payment.chargeAccount,
++        payment.paymentMethod,
++        payment.receiptFileId,
++        payment.notes,
++      ],
++  ];
++  return rows
++      .map((row) {
++        return row
++            .map((value) {
++              final text = value?.toString() ?? '';
++              if (text.contains(separator) ||
++                  text.contains('"') ||
++                  text.contains('\n') ||
++                  text.contains('\r')) {
++                return '"${text.replaceAll('"', '""')}"';
++              }
++              return text;
++            })
++            .join(separator);
++      })
++      .join('\n');
++}
++
+ String _summaryCsv(PeriodReportSummary summary) {
+   final rows = [
+     'campo,valor,moneda',
+diff --git a/mobile/test/reports_api_test.dart b/mobile/test/reports_api_test.dart
+index f7a277b..eda6290 100644
+--- a/mobile/test/reports_api_test.dart
++++ b/mobile/test/reports_api_test.dart
+@@ -6,78 +6,256 @@ import 'package:http/testing.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
+ 
+ import 'package:pagos_recurrentes_mobile/core/network/api_client.dart';
++import 'package:pagos_recurrentes_mobile/core/storage/local_app_database.dart';
+ import 'package:pagos_recurrentes_mobile/features/reports/data/reports_api.dart';
+ 
+ void main() {
+-  test('period summary falls back to payments when endpoint is missing', () async {
+-    SharedPreferences.setMockInitialValues({});
+-    final requestedPaths = <String>[];
+-    final apiClient = ApiClient(
+-      baseUrl: 'https://api.example.test',
+-      userId: 'user-1',
+-      httpClient: MockClient((request) async {
+-        requestedPaths.add(request.url.path);
+-        if (request.url.path == '/reports/period-summary') {
+-          return http.Response(
+-            '{"detail":"Not Found"}',
+-            404,
+-            headers: {'content-type': 'application/json'},
+-          );
+-        }
+-        if (request.url.path == '/payments') {
+-          expect(request.url.queryParameters['limit'], '90');
++  test(
++    'period summary falls back to payments when endpoint is missing',
++    () async {
++      SharedPreferences.setMockInitialValues({});
++      final requestedPaths = <String>[];
++      final apiClient = ApiClient(
++        baseUrl: 'https://api.example.test',
++        userId: 'user-1',
++        httpClient: MockClient((request) async {
++          requestedPaths.add(request.url.path);
++          if (request.url.path == '/reports/period-summary') {
++            return http.Response(
++              '{"detail":"Not Found"}',
++              404,
++              headers: {'content-type': 'application/json'},
++            );
++          }
++          if (request.url.path == '/payments') {
++            expect(request.url.queryParameters['limit'], '90');
++            return http.Response(
++              jsonEncode([
++                _payment(
++                  id: 'payment-paid',
++                  status: 'paid',
++                  estimatedAmount: 100,
++                  paidAmount: 90,
++                ),
++                _payment(
++                  id: 'payment-manual',
++                  status: 'due_soon',
++                  estimatedAmount: 200,
++                ),
++                _payment(
++                  id: 'payment-autopay',
++                  status: 'autopay_pending_confirmation',
++                  estimatedAmount: 300,
++                  isAutopay: true,
++                ),
++                _payment(
++                  id: 'payment-cancelled',
++                  status: 'cancelled',
++                  estimatedAmount: 400,
++                ),
++              ]),
++              200,
++              headers: {'content-type': 'application/json'},
++            );
++          }
++          return http.Response('{"detail":"Unexpected path"}', 500);
++        }),
++      );
++
++      final summary = await ReportsApi(apiClient).periodSummary(
++        startDate: DateTime(2026, 5),
++        endDate: DateTime(2026, 5, 31),
++        currency: 'mxn',
++      );
++
++      expect(
++        requestedPaths,
++        containsAllInOrder(['/reports/period-summary', '/payments']),
++      );
++      expect(summary.paymentCount, 3);
++      expect(summary.currency, 'MXN');
++      expect(summary.estimatedTotal, 600);
++      expect(summary.paidTotal, 90);
++      expect(summary.manualPendingTotal, 200);
++      expect(summary.autopayPendingTotal, 300);
++      expect(summary.totalPending, 500);
++      expect(summary.toJson()['total_pending'], 500);
++    },
++  );
++
++  test('period details fetch every page with the applied filters', () async {
++    final requestedOffsets = <int>[];
++    final rows = List.generate(
++      94,
++      (index) => _payment(
++        id: 'payment-$index',
++        status: index < 3
++            ? [
++                'cancelled',
++                'cancelled_by_recalculation',
++                'not_applicable_exception',
++              ][index]
++            : 'paid',
++        estimatedAmount: 100,
++        paidAmount: 90,
++      ),
++    );
++    final api = ReportsApi(
++      ApiClient(
++        baseUrl: 'https://api.example.test',
++        userId: 'user-1',
++        httpClient: MockClient((request) async {
++          expect(request.url.path, '/payments');
++          final query = request.url.queryParameters;
++          expect(query, containsPair('start_date', '2026-05-01'));
++          expect(query, containsPair('end_date', '2026-05-31'));
++          expect(query, containsPair('service_account_id', 'service-1'));
++          expect(query, containsPair('object_name', 'Casa'));
++          expect(query, containsPair('provider_name', 'Proveedor'));
++          expect(query, containsPair('currency', 'MXN'));
++          expect(query, containsPair('include_cancelled', 'false'));
++          expect(query, containsPair('limit', '90'));
++          final offset = int.parse(query['offset']!);
++          requestedOffsets.add(offset);
+           return http.Response(
+-            jsonEncode([
+-              _payment(
+-                id: 'payment-paid',
+-                status: 'paid',
+-                estimatedAmount: 100,
+-                paidAmount: 90,
+-              ),
+-              _payment(
+-                id: 'payment-manual',
+-                status: 'due_soon',
+-                estimatedAmount: 200,
+-              ),
+-              _payment(
+-                id: 'payment-autopay',
+-                status: 'autopay_pending_confirmation',
+-                estimatedAmount: 300,
+-                isAutopay: true,
+-              ),
+-              _payment(
+-                id: 'payment-cancelled',
+-                status: 'cancelled',
+-                estimatedAmount: 400,
+-              ),
+-            ]),
++            jsonEncode(rows.skip(offset).take(90).toList()),
+             200,
+-            headers: {'content-type': 'application/json'},
+           );
+-        }
+-        return http.Response('{"detail":"Unexpected path"}', 500);
+-      }),
++        }),
++      ),
+     );
+ 
+-    final summary = await ReportsApi(apiClient).periodSummary(
++    final payments = await api.periodDetails(
+       startDate: DateTime(2026, 5),
+       endDate: DateTime(2026, 5, 31),
+-      currency: 'mxn',
++      currency: ' mxn ',
++      serviceAccountId: 'service-1',
++      objectName: 'Casa',
++      providerName: 'Proveedor',
+     );
+ 
++    expect(requestedOffsets, [0, 90]);
+     expect(
+-      requestedPaths,
+-      containsAllInOrder(['/reports/period-summary', '/payments']),
++      payments.map((payment) => payment.id),
++      List.generate(91, (index) => 'payment-${index + 3}'),
+     );
+-    expect(summary.paymentCount, 3);
+-    expect(summary.currency, 'MXN');
+-    expect(summary.estimatedTotal, 600);
+-    expect(summary.paidTotal, 90);
+-    expect(summary.manualPendingTotal, 200);
+-    expect(summary.autopayPendingTotal, 300);
+-    expect(summary.totalPending, 500);
+-    expect(summary.toJson()['total_pending'], 500);
++    expect(payments.last.paidAmount, 90);
+   });
++
++  test('local period details match summary filters across pages', () async {
++    final matching = List.generate(
++      95,
++      (index) => {
++        ..._payment(
++          id: 'matching-$index',
++          status: 'paid',
++          estimatedAmount: 100,
++        ),
++        'due_date': index == 0 ? '2026-05-01' : '2026-05-31',
++      },
++    );
++    final excluded = [
++      {'due_date': '2026-04-30'},
++      {'due_date': '2026-06-01'},
++      {'service_account_id': 'service-2'},
++      {'object_name_snapshot': 'Oficina'},
++      {'provider_name_snapshot': 'Otro'},
++      {'currency': 'USD'},
++      {'status': 'cancelled'},
++      {'status': 'cancelled_by_recalculation'},
++      {'status': 'not_applicable_exception'},
++    ];
++    SharedPreferences.setMockInitialValues({
++      'local_app_database:seeded_v2': true,
++      'local_app_database:schema_version':
++          LocalAppDatabase.currentSchemaVersion,
++      'local_app_database:services': '[]',
++      'local_app_database:payments': jsonEncode([
++        ...matching,
++        for (var index = 0; index < excluded.length; index++)
++          {
++            ..._payment(
++              id: 'excluded-$index',
++              status: 'paid',
++              estimatedAmount: 500,
++            ),
++            ...excluded[index],
++          },
++      ]),
++    });
++    final api = ReportsApi.local(LocalAppDatabase(userId: 'user-1'));
++    final payments = await api.periodDetails(
++      startDate: DateTime(2026, 5),
++      endDate: DateTime(2026, 5, 31),
++      currency: ' mxn ',
++      serviceAccountId: 'service-1',
++      objectName: 'cas',
++      providerName: 'provee',
++    );
++    final summary = await api.periodSummary(
++      startDate: DateTime(2026, 5),
++      endDate: DateTime(2026, 5, 31),
++      currency: ' mxn ',
++      serviceAccountId: 'service-1',
++      objectName: 'cas',
++      providerName: 'provee',
++    );
++
++    expect(payments, hasLength(95));
++    expect(
++      payments.map((payment) => payment.id).toSet(),
++      matching.map((payment) => payment['id']).toSet(),
++    );
++    expect(summary.paymentCount, payments.length);
++    expect(summary.estimatedTotal, 9500);
++    expect(
++      await api.periodDetails(
++        startDate: DateTime(2026, 5),
++        endDate: DateTime(2026, 5, 31),
++        currency: 'EUR',
++      ),
++      isEmpty,
++    );
++  });
++
++  test(
++    'period details fail instead of returning an incomplete report',
++    () async {
++      final api = ReportsApi(
++        ApiClient(
++          baseUrl: 'https://api.example.test',
++          userId: 'user-1',
++          httpClient: MockClient((request) async {
++            if (request.url.queryParameters['offset'] != '0') {
++              return http.Response('{"detail":"No disponible"}', 500);
++            }
++            return http.Response(
++              jsonEncode(
++                List.generate(
++                  90,
++                  (index) => _payment(
++                    id: 'payment-$index',
++                    status: 'paid',
++                    estimatedAmount: 100,
++                  ),
++                ),
++              ),
++              200,
++            );
++          }),
++        ),
++      );
++
++      await expectLater(
++        api.periodDetails(
++          startDate: DateTime(2026, 5),
++          endDate: DateTime(2026, 5, 31),
++          currency: 'MXN',
++        ),
++        throwsA(isA<ApiException>()),
++      );
++    },
++  );
+ }
+ 
+ Map<String, Object?> _payment({
