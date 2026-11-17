@@ -1,0 +1,341 @@
+diff --git a/mobile/lib/features/reports/presentation/reports_page.dart b/mobile/lib/features/reports/presentation/reports_page.dart
+index f251776..083b34a 100644
+--- a/mobile/lib/features/reports/presentation/reports_page.dart
++++ b/mobile/lib/features/reports/presentation/reports_page.dart
+@@ -8,6 +8,7 @@ import '../../../shared/date_picker.dart';
+ import '../../../shared/dependencies.dart';
+ import '../../../shared/export/download_file.dart';
+ import '../../../shared/export/export_format.dart';
++import '../../../shared/export/simple_xlsx.dart';
+ import '../../../shared/formatters.dart';
+ import '../../../shared/service_currency_options.dart';
+ import '../../../shared/widgets/api_error_view.dart';
+@@ -570,6 +571,26 @@ class _SummaryResultState extends State<_SummaryResult> {
+     required PeriodReportSummary summary,
+     List<PaymentInstance>? payments,
+   }) async {
++    final reportName = payments == null
++        ? 'reporte_periodo'
++        : 'reporte_periodo_detalle';
++    final baseName =
++        '${reportName}_${summary.currency}_${isoDate(summary.startDate)}_${isoDate(summary.endDate)}';
++    if (format == _ReportExportFormat.excel) {
++      await downloadBytesFile(
++        fileName: exportFileName(baseName, 'xlsx'),
++        bytes: buildSimpleXlsx(
++          sheetName: payments == null ? 'Totales' : 'Detalle de pagos',
++          rows: payments == null
++              ? _summaryRows(summary)
++              : _paymentRows(payments, formatAmounts: false),
++          numericCells: true,
++        ),
++        mimeType:
++            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
++      );
++      return;
++    }
+     final rawContent = switch (format) {
+       _ReportExportFormat.json => const JsonEncoder.withIndent('  ').convert(
+         payments == null
+@@ -580,10 +601,7 @@ class _SummaryResultState extends State<_SummaryResult> {
+         payments == null
+             ? _summaryCsv(summary)
+             : _paymentsDelimited(payments, ','),
+-      _ReportExportFormat.excel =>
+-        payments == null
+-            ? _summaryTsv(summary)
+-            : _paymentsDelimited(payments, '\t'),
++      _ReportExportFormat.excel => '',
+     };
+     final label = switch (format) {
+       _ReportExportFormat.json => 'JSON',
+@@ -593,24 +611,19 @@ class _SummaryResultState extends State<_SummaryResult> {
+     final extension = switch (format) {
+       _ReportExportFormat.json => 'json',
+       _ReportExportFormat.csv => 'csv',
+-      _ReportExportFormat.excel => 'xls',
++      _ReportExportFormat.excel => 'xlsx',
+     };
+     final mimeType = switch (format) {
+       _ReportExportFormat.json => utf8Mime('application/json'),
+       _ReportExportFormat.csv => utf8Mime('text/csv'),
+-      _ReportExportFormat.excel => utf8Mime('application/vnd.ms-excel'),
++      _ReportExportFormat.excel =>
++        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+     };
+     final content = format == _ReportExportFormat.json
+         ? rawContent
+         : withUtf8Bom(rawContent);
+-    final reportName = payments == null
+-        ? 'reporte_periodo'
+-        : 'reporte_periodo_detalle';
+     final downloaded = await downloadTextFile(
+-      fileName: exportFileName(
+-        '${reportName}_${summary.currency}_${isoDate(summary.startDate)}_${isoDate(summary.endDate)}',
+-        extension,
+-      ),
++      fileName: exportFileName(baseName, extension),
+       content: content,
+       mimeType: mimeType,
+     );
+@@ -669,8 +682,11 @@ enum _ReportExportFormat { excel, csv, json }
+ 
+ enum _ReportExportType { totals, details }
+ 
+-String _paymentsDelimited(List<PaymentInstance> payments, String separator) {
+-  final rows = <List<Object?>>[
++List<List<Object?>> _paymentRows(
++  List<PaymentInstance> payments, {
++  bool formatAmounts = true,
++}) {
++  return <List<Object?>>[
+     [
+       'id',
+       'servicio_id',
+@@ -705,10 +721,12 @@ String _paymentsDelimited(List<PaymentInstance> payments, String separator) {
+         payment.cutoffDate == null ? null : isoDate(payment.cutoffDate!),
+         isoDate(payment.dueDate),
+         payment.currency,
+-        payment.estimatedAmount == null
+-            ? null
++        !formatAmounts || payment.estimatedAmount == null
++            ? payment.estimatedAmount
+             : formatAmount(payment.estimatedAmount),
+-        payment.paidAmount == null ? null : formatAmount(payment.paidAmount),
++        !formatAmounts || payment.paidAmount == null
++            ? payment.paidAmount
++            : formatAmount(payment.paidAmount),
+         payment.paidAt == null ? null : isoDate(payment.paidAt!),
+         payment.isAutopay,
+         payment.chargeAccount,
+@@ -717,7 +735,10 @@ String _paymentsDelimited(List<PaymentInstance> payments, String separator) {
+         payment.notes,
+       ],
+   ];
+-  return rows
++}
++
++String _paymentsDelimited(List<PaymentInstance> payments, String separator) {
++  return _paymentRows(payments)
+       .map((row) {
+         return row
+             .map((value) {
+@@ -753,22 +774,25 @@ String _summaryCsv(PeriodReportSummary summary) {
+   return rows.join('\n');
+ }
+ 
+-String _summaryTsv(PeriodReportSummary summary) {
+-  final rows = [
+-    'campo\tvalor\tmoneda',
+-    'fecha_inicio\t${isoDate(summary.startDate)}\t',
+-    'fecha_fin\t${isoDate(summary.endDate)}\t',
+-    'predio_objeto\t${summary.objectName ?? ''}\t',
+-    'servicio_id\t${summary.serviceAccountId ?? ''}\t',
+-    'proveedor\t${summary.providerName ?? ''}\t',
+-    'pagos\t${summary.paymentCount}\t',
+-    'estimado\t${formatAmount(summary.estimatedTotal)}\t${summary.currency}',
+-    'cuanto_he_pagado\t${formatAmount(summary.paidTotal)}\t${summary.currency}',
+-    'cuanto_me_falta_por_pagar\t${formatAmount(summary.manualPendingTotal)}\t${summary.currency}',
+-    'pendiente_por_domiciliacion\t${formatAmount(summary.autopayPendingTotal)}\t${summary.currency}',
+-    'total_pendiente\t${formatAmount(summary.totalPending)}\t${summary.currency}',
++List<List<Object?>> _summaryRows(PeriodReportSummary summary) {
++  return [
++    ['campo', 'valor', 'moneda'],
++    ['fecha_inicio', isoDate(summary.startDate), null],
++    ['fecha_fin', isoDate(summary.endDate), null],
++    ['predio_objeto', summary.objectName, null],
++    ['servicio_id', summary.serviceAccountId, null],
++    ['proveedor', summary.providerName, null],
++    ['pagos', summary.paymentCount, null],
++    ['estimado', summary.estimatedTotal, summary.currency],
++    ['cuanto_he_pagado', summary.paidTotal, summary.currency],
++    ['cuanto_me_falta_por_pagar', summary.manualPendingTotal, summary.currency],
++    [
++      'pendiente_por_domiciliacion',
++      summary.autopayPendingTotal,
++      summary.currency,
++    ],
++    ['total_pendiente', summary.totalPending, summary.currency],
+   ];
+-  return rows.join('\n');
+ }
+ 
+ String _csv(String value) {
+diff --git a/mobile/lib/shared/export/simple_xlsx.dart b/mobile/lib/shared/export/simple_xlsx.dart
+index 4ac322a..37821b7 100644
+--- a/mobile/lib/shared/export/simple_xlsx.dart
++++ b/mobile/lib/shared/export/simple_xlsx.dart
+@@ -5,6 +5,7 @@ import 'package:archive/archive.dart';
+ List<int> buildSimpleXlsx({
+   required String sheetName,
+   required List<List<Object?>> rows,
++  bool numericCells = false,
+ }) {
+   final archive = Archive();
+ 
+@@ -17,12 +18,12 @@ List<int> buildSimpleXlsx({
+   addTextFile('_rels/.rels', _rootRelsXml);
+   addTextFile('xl/workbook.xml', _workbookXml(sheetName));
+   addTextFile('xl/_rels/workbook.xml.rels', _workbookRelsXml);
+-  addTextFile('xl/worksheets/sheet1.xml', _worksheetXml(rows));
++  addTextFile('xl/worksheets/sheet1.xml', _worksheetXml(rows, numericCells));
+ 
+   return ZipEncoder().encode(archive)!;
+ }
+ 
+-String _worksheetXml(List<List<Object?>> rows) {
++String _worksheetXml(List<List<Object?>> rows, bool numericCells) {
+   final maxColumns = rows.fold<int>(
+     0,
+     (max, row) => row.length > max ? row.length : max,
+@@ -51,17 +52,22 @@ String _worksheetXml(List<List<Object?>> rows) {
+           ? rows[rowIndex][columnIndex]
+           : null;
+       final cellRef = '${_columnName(columnIndex + 1)}$rowNumber';
+-      buffer.write(
+-        '<c r="$cellRef" t="inlineStr"><is><t xml:space="preserve">${_xmlEscape(_cellText(value))}</t></is></c>',
+-      );
++      if (numericCells && value is num && value.isFinite) {
++        buffer.write('<c r="$cellRef" t="n"><v>$value</v></c>');
++      } else {
++        buffer.write(
++          '<c r="$cellRef" t="inlineStr"><is><t xml:space="preserve">${_xmlEscape(_cellText(value))}</t></is></c>',
++        );
++      }
+     }
+     buffer.write('</row>');
+   }
+ 
++  buffer.write('</sheetData>');
+   if (rows.isNotEmpty && maxColumns > 0) {
+     buffer.write('<autoFilter ref="A1:$lastCell"/>');
+   }
+-  buffer.write('</sheetData></worksheet>');
++  buffer.write('</worksheet>');
+   return buffer.toString();
+ }
+ 
+diff --git a/mobile/test/reports_page_test.dart b/mobile/test/reports_page_test.dart
+index a15b007..ef16370 100644
+--- a/mobile/test/reports_page_test.dart
++++ b/mobile/test/reports_page_test.dart
+@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
+ import 'package:http/http.dart' as http;
+ import 'package:http/testing.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
++import 'package:spreadsheet_decoder/spreadsheet_decoder.dart';
+ 
+ import 'package:pagos_recurrentes_mobile/core/network/api_client.dart';
+ import 'package:pagos_recurrentes_mobile/core/storage/local_app_database.dart';
+@@ -128,16 +129,24 @@ void main() {
+       expect(downloads, hasLength(1));
+       expect(detailRequests, 0);
+       expect(downloads.first['fileName'], startsWith('reporte_periodo_MXN_'));
+-      final totals = utf8.decode(downloads.first['bytes'] as List<int>);
+-      if (format == 'JSON') {
+-        expect(jsonDecode(totals)['paid_total'], 90);
++      final totalsBytes = downloads.first['bytes'] as List<int>;
++      if (format == 'Excel') {
++        expect(downloads.first['fileName'], endsWith('.xlsx'));
++        final sheet = SpreadsheetDecoder.decodeBytes(
++          totalsBytes,
++        ).tables['Totales']!;
++        expect(sheet.rows, hasLength(12));
++        expect(sheet.rows.every((row) => row.length == 3), isTrue);
++        expect(sheet.rows.first, ['campo', 'valor', 'moneda']);
++        expect(sheet.rows[6][1], isA<num>());
++        expect(sheet.rows[6][1], 1);
++        expect(sheet.rows[8], ['cuanto_he_pagado', 90, 'MXN']);
++      } else if (format == 'JSON') {
++        expect(jsonDecode(utf8.decode(totalsBytes))['paid_total'], 90);
+       } else {
+-        final separator = format == 'CSV' ? ',' : '\t';
+-        expect(totals, contains('campo${separator}valor${separator}moneda'));
+-        expect(
+-          totals,
+-          contains('cuanto_he_pagado${separator}90.00${separator}MXN'),
+-        );
++        final totals = utf8.decode(totalsBytes);
++        expect(totals, contains('campo,valor,moneda'));
++        expect(totals, contains('cuanto_he_pagado,90.00,MXN'));
+       }
+ 
+       final objectField = find.byWidgetPredicate(
+@@ -169,27 +178,65 @@ void main() {
+       expect(detailRequests, 1);
+       final download = downloads.last;
+       expect(download['fileName'], startsWith('reporte_periodo_detalle_MXN_'));
+-      final extension = {'Excel': 'xls', 'CSV': 'csv', 'JSON': 'json'}[format];
++      final extension = {'Excel': 'xlsx', 'CSV': 'csv', 'JSON': 'json'}[format];
+       expect(download['fileName'], endsWith('.$extension'));
+-      final content = utf8.decode(download['bytes'] as List<int>);
+-      if (format == 'JSON') {
+-        final payments = jsonDecode(content) as List<dynamic>;
++      final bytes = download['bytes'] as List<int>;
++      if (format == 'Excel') {
++        final sheet = SpreadsheetDecoder.decodeBytes(
++          bytes,
++        ).tables['Detalle de pagos']!;
++        expect(sheet.rows, hasLength(2));
++        expect(sheet.rows.every((row) => row.length == 19), isTrue);
++        expect(sheet.rows.first, [
++          'id',
++          'servicio_id',
++          'tipo',
++          'estado',
++          'predio_objeto',
++          'servicio',
++          'proveedor',
++          'numero_servicio',
++          'fecha_corte',
++          'fecha_limite',
++          'moneda',
++          'monto_estimado',
++          'monto_pagado',
++          'fecha_pago',
++          'domiciliado',
++          'cuenta_cargo',
++          'metodo_pago',
++          'comprobante_id',
++          'notas',
++        ]);
++        final payment = sheet.rows[1];
++        expect(payment[0], 'payment-1');
++        expect(payment[1], 'service-1');
++        expect(payment[4], 'Casa, "México"');
++        expect(payment[7], '00123');
++        expect(payment[9], summaryFilters['start_date']);
++        expect(payment[10], 'MXN');
++        expect(payment[11], isA<num>());
++        expect(payment[11], 100);
++        expect(payment[12], isA<num>());
++        expect(payment[12], 90);
++        expect(payment[15], 'Cuenta principal');
++        expect(payment[16], 'Transferencia');
++        expect(payment[18], 'Línea 1\nLínea 2\tReferencia');
++      } else if (format == 'JSON') {
++        final payments = jsonDecode(utf8.decode(bytes)) as List<dynamic>;
+         expect(payments, hasLength(1));
+         expect(payments.single['id'], 'payment-1');
+         expect(payments.single['paid_amount'], 90);
+         expect(payments.single['service_number_snapshot'], '00123');
+         expect(payments.single['notes'], 'Línea 1\nLínea 2\tReferencia');
+       } else {
+-        final separator = format == 'CSV' ? ',' : '\t';
+-        expect((download['bytes'] as List<int>).take(3), [239, 187, 191]);
+-        expect(content, contains('id${separator}servicio_id${separator}tipo'));
+-        expect(
+-          content,
+-          contains('payment-1${separator}service-1${separator}recurring'),
+-        );
++        final content = utf8.decode(bytes);
++        expect(bytes.take(3), [239, 187, 191]);
++        expect(content, contains('id,servicio_id,tipo'));
++        expect(content, contains('payment-1,service-1,recurring'));
+         expect(content, contains('"Casa, ""México"""'));
+         expect(content, contains('"Línea 1\nLínea 2\tReferencia"'));
+-        expect(content, contains('MXN${separator}100.00${separator}90.00'));
++        expect(content, contains('MXN,100.00,90.00'));
+       }
+       expect(tester.takeException(), isNull);
+     });

@@ -8,6 +8,7 @@ import '../../../shared/date_picker.dart';
 import '../../../shared/dependencies.dart';
 import '../../../shared/export/download_file.dart';
 import '../../../shared/export/export_format.dart';
+import '../../../shared/export/simple_xlsx.dart';
 import '../../../shared/formatters.dart';
 import '../../../shared/service_currency_options.dart';
 import '../../../shared/widgets/api_error_view.dart';
@@ -570,6 +571,26 @@ class _SummaryResultState extends State<_SummaryResult> {
     required PeriodReportSummary summary,
     List<PaymentInstance>? payments,
   }) async {
+    final reportName = payments == null
+        ? 'reporte_periodo'
+        : 'reporte_periodo_detalle';
+    final baseName =
+        '${reportName}_${summary.currency}_${isoDate(summary.startDate)}_${isoDate(summary.endDate)}';
+    if (format == _ReportExportFormat.excel) {
+      await downloadBytesFile(
+        fileName: exportFileName(baseName, 'xlsx'),
+        bytes: buildSimpleXlsx(
+          sheetName: payments == null ? 'Totales' : 'Detalle de pagos',
+          rows: payments == null
+              ? _summaryRows(summary)
+              : _paymentRows(payments, formatAmounts: false),
+          numericCells: true,
+        ),
+        mimeType:
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      return;
+    }
     final rawContent = switch (format) {
       _ReportExportFormat.json => const JsonEncoder.withIndent('  ').convert(
         payments == null
@@ -580,10 +601,7 @@ class _SummaryResultState extends State<_SummaryResult> {
         payments == null
             ? _summaryCsv(summary)
             : _paymentsDelimited(payments, ','),
-      _ReportExportFormat.excel =>
-        payments == null
-            ? _summaryTsv(summary)
-            : _paymentsDelimited(payments, '\t'),
+      _ReportExportFormat.excel => '',
     };
     final label = switch (format) {
       _ReportExportFormat.json => 'JSON',
@@ -593,24 +611,19 @@ class _SummaryResultState extends State<_SummaryResult> {
     final extension = switch (format) {
       _ReportExportFormat.json => 'json',
       _ReportExportFormat.csv => 'csv',
-      _ReportExportFormat.excel => 'xls',
+      _ReportExportFormat.excel => 'xlsx',
     };
     final mimeType = switch (format) {
       _ReportExportFormat.json => utf8Mime('application/json'),
       _ReportExportFormat.csv => utf8Mime('text/csv'),
-      _ReportExportFormat.excel => utf8Mime('application/vnd.ms-excel'),
+      _ReportExportFormat.excel =>
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     };
     final content = format == _ReportExportFormat.json
         ? rawContent
         : withUtf8Bom(rawContent);
-    final reportName = payments == null
-        ? 'reporte_periodo'
-        : 'reporte_periodo_detalle';
     final downloaded = await downloadTextFile(
-      fileName: exportFileName(
-        '${reportName}_${summary.currency}_${isoDate(summary.startDate)}_${isoDate(summary.endDate)}',
-        extension,
-      ),
+      fileName: exportFileName(baseName, extension),
       content: content,
       mimeType: mimeType,
     );
@@ -669,8 +682,11 @@ enum _ReportExportFormat { excel, csv, json }
 
 enum _ReportExportType { totals, details }
 
-String _paymentsDelimited(List<PaymentInstance> payments, String separator) {
-  final rows = <List<Object?>>[
+List<List<Object?>> _paymentRows(
+  List<PaymentInstance> payments, {
+  bool formatAmounts = true,
+}) {
+  return <List<Object?>>[
     [
       'id',
       'servicio_id',
@@ -705,10 +721,12 @@ String _paymentsDelimited(List<PaymentInstance> payments, String separator) {
         payment.cutoffDate == null ? null : isoDate(payment.cutoffDate!),
         isoDate(payment.dueDate),
         payment.currency,
-        payment.estimatedAmount == null
-            ? null
+        !formatAmounts || payment.estimatedAmount == null
+            ? payment.estimatedAmount
             : formatAmount(payment.estimatedAmount),
-        payment.paidAmount == null ? null : formatAmount(payment.paidAmount),
+        !formatAmounts || payment.paidAmount == null
+            ? payment.paidAmount
+            : formatAmount(payment.paidAmount),
         payment.paidAt == null ? null : isoDate(payment.paidAt!),
         payment.isAutopay,
         payment.chargeAccount,
@@ -717,7 +735,10 @@ String _paymentsDelimited(List<PaymentInstance> payments, String separator) {
         payment.notes,
       ],
   ];
-  return rows
+}
+
+String _paymentsDelimited(List<PaymentInstance> payments, String separator) {
+  return _paymentRows(payments)
       .map((row) {
         return row
             .map((value) {
@@ -753,22 +774,25 @@ String _summaryCsv(PeriodReportSummary summary) {
   return rows.join('\n');
 }
 
-String _summaryTsv(PeriodReportSummary summary) {
-  final rows = [
-    'campo\tvalor\tmoneda',
-    'fecha_inicio\t${isoDate(summary.startDate)}\t',
-    'fecha_fin\t${isoDate(summary.endDate)}\t',
-    'predio_objeto\t${summary.objectName ?? ''}\t',
-    'servicio_id\t${summary.serviceAccountId ?? ''}\t',
-    'proveedor\t${summary.providerName ?? ''}\t',
-    'pagos\t${summary.paymentCount}\t',
-    'estimado\t${formatAmount(summary.estimatedTotal)}\t${summary.currency}',
-    'cuanto_he_pagado\t${formatAmount(summary.paidTotal)}\t${summary.currency}',
-    'cuanto_me_falta_por_pagar\t${formatAmount(summary.manualPendingTotal)}\t${summary.currency}',
-    'pendiente_por_domiciliacion\t${formatAmount(summary.autopayPendingTotal)}\t${summary.currency}',
-    'total_pendiente\t${formatAmount(summary.totalPending)}\t${summary.currency}',
+List<List<Object?>> _summaryRows(PeriodReportSummary summary) {
+  return [
+    ['campo', 'valor', 'moneda'],
+    ['fecha_inicio', isoDate(summary.startDate), null],
+    ['fecha_fin', isoDate(summary.endDate), null],
+    ['predio_objeto', summary.objectName, null],
+    ['servicio_id', summary.serviceAccountId, null],
+    ['proveedor', summary.providerName, null],
+    ['pagos', summary.paymentCount, null],
+    ['estimado', summary.estimatedTotal, summary.currency],
+    ['cuanto_he_pagado', summary.paidTotal, summary.currency],
+    ['cuanto_me_falta_por_pagar', summary.manualPendingTotal, summary.currency],
+    [
+      'pendiente_por_domiciliacion',
+      summary.autopayPendingTotal,
+      summary.currency,
+    ],
+    ['total_pendiente', summary.totalPending, summary.currency],
   ];
-  return rows.join('\n');
 }
 
 String _csv(String value) {

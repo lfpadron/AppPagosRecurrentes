@@ -5,6 +5,7 @@ import 'package:archive/archive.dart';
 List<int> buildSimpleXlsx({
   required String sheetName,
   required List<List<Object?>> rows,
+  bool numericCells = false,
 }) {
   final archive = Archive();
 
@@ -17,12 +18,12 @@ List<int> buildSimpleXlsx({
   addTextFile('_rels/.rels', _rootRelsXml);
   addTextFile('xl/workbook.xml', _workbookXml(sheetName));
   addTextFile('xl/_rels/workbook.xml.rels', _workbookRelsXml);
-  addTextFile('xl/worksheets/sheet1.xml', _worksheetXml(rows));
+  addTextFile('xl/worksheets/sheet1.xml', _worksheetXml(rows, numericCells));
 
   return ZipEncoder().encode(archive)!;
 }
 
-String _worksheetXml(List<List<Object?>> rows) {
+String _worksheetXml(List<List<Object?>> rows, bool numericCells) {
   final maxColumns = rows.fold<int>(
     0,
     (max, row) => row.length > max ? row.length : max,
@@ -51,17 +52,22 @@ String _worksheetXml(List<List<Object?>> rows) {
           ? rows[rowIndex][columnIndex]
           : null;
       final cellRef = '${_columnName(columnIndex + 1)}$rowNumber';
-      buffer.write(
-        '<c r="$cellRef" t="inlineStr"><is><t xml:space="preserve">${_xmlEscape(_cellText(value))}</t></is></c>',
-      );
+      if (numericCells && value is num && value.isFinite) {
+        buffer.write('<c r="$cellRef" t="n"><v>$value</v></c>');
+      } else {
+        buffer.write(
+          '<c r="$cellRef" t="inlineStr"><is><t xml:space="preserve">${_xmlEscape(_cellText(value))}</t></is></c>',
+        );
+      }
     }
     buffer.write('</row>');
   }
 
+  buffer.write('</sheetData>');
   if (rows.isNotEmpty && maxColumns > 0) {
     buffer.write('<autoFilter ref="A1:$lastCell"/>');
   }
-  buffer.write('</sheetData></worksheet>');
+  buffer.write('</worksheet>');
   return buffer.toString();
 }
 
