@@ -29,10 +29,7 @@ class ApiClient {
   final http.Client _httpClient;
 
   Future<Map<String, String>> _headers() async {
-    final headers = {
-      'Content-Type': 'application/json',
-      'X-User-Id': userId,
-    };
+    final headers = {'Content-Type': 'application/json', 'X-User-Id': userId};
     final token = await accessTokenProvider?.call();
     if (token != null && token.isNotEmpty) {
       headers['Authorization'] = 'Bearer $token';
@@ -76,10 +73,13 @@ class ApiClient {
     required String cacheKey,
     String? fallbackCacheKey,
   }) async {
+    final cache = LocalJsonCache.instance;
+    final generation = cache.generation;
     try {
       final data = await getJson(path, query);
+      if (generation != cache.generation) return data;
       await LocalJsonCache.instance.write(cacheKey, data);
-      if (fallbackCacheKey != null) {
+      if (fallbackCacheKey != null && generation == cache.generation) {
         await LocalJsonCache.instance.write(fallbackCacheKey, data);
       }
       return data;

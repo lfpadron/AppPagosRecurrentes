@@ -1,6 +1,6 @@
 from datetime import date
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, select
 
 from app.api.deps import get_current_user
@@ -8,10 +8,20 @@ from app.db.session import get_session
 from app.models.user import User
 from app.models.user_entitlement import UserEntitlement
 from app.schemas.auth import AuthMeResponse
-from app.services.users import is_user_premium
+from app.services.users import delete_account, is_user_premium
 from app.core.config import settings
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+@router.delete("/me", status_code=204)
+def delete_me(
+    session: Session = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> None:
+    if settings.auth_provider.lower() != "supabase":
+        raise HTTPException(403, "Se requiere una sesión autenticada para borrar la cuenta.")
+    delete_account(session, user)
 
 
 @router.get("/me", response_model=AuthMeResponse)

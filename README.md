@@ -124,7 +124,7 @@ La app queda preparada para el modelo local-first antes del VPS:
   - `last_modified_platform`
   - `last_modified_device_id`
 - La base local tiene `schema_version`; PostgreSQL tiene tabla `app_schema_versions`.
-- Existe UI base para resolver conflictos mostrando plataforma y fecha/hora de cada version, con opcion de aplicar a todos.
+- Los conflictos pendientes conservan ambas versiones, con selección individual o en bloque.
 
 ### Auth real y web premium
 
@@ -136,6 +136,7 @@ Variables productivas:
 AUTH_PROVIDER=supabase
 SUPABASE_URL=https://TU_PROYECTO.supabase.co
 SUPABASE_ANON_KEY=TU_SUPABASE_ANON_KEY
+SUPABASE_SERVICE_ROLE_KEY=
 REQUIRE_PREMIUM_FOR_API=true
 PREMIUM_EMAIL_ALLOWLIST=tu-correo@dominio.com
 ```
@@ -151,16 +152,22 @@ Al publicar Flutter Web, construir con:
   -SupabaseAnonKey "TU_SUPABASE_ANON_KEY"
 ```
 
-### Bootstrap Android -> servidor
+### Acceso y borrado de cuenta
 
-La primera sincronizacion premium sube en lote los datos locales del celular al servidor:
+En Android, al iniciar sesión con Supabase se vincula el correo verificado al perfil local. Configura el correo de Supabase con el mismo código de seis dígitos que usa la web. Al cerrar sesión se bloquean los datos del dispositivo. Para volver a entrar se verifica el código enviado al correo asociado. Para sustituir un PIN olvidado, usa **Olvidé mi PIN o contraseña** en la pantalla del PIN. Los perfiles sin correo o las compilaciones sin Supabase solo disponen del acceso local.
 
-1. Construir APK/API con Supabase configurado.
-2. Abrir Android -> `Configuracion` -> `Sincronizacion`.
-3. Iniciar sesion con correo OTP.
-4. Tocar `Subir datos locales`.
+**Borrar usuario** pide confirmación en Configuración. Para una cuenta vinculada, la API exige una sesión válida y elimina los registros de esa cuenta y su identidad en Supabase Auth. Configura `SUPABASE_SERVICE_ROLE_KEY` exclusivamente en el entorno de la API. La clave administrativa nunca debe incluirse en Flutter ni en `android_build.env`. La API revierte los cambios en la base de datos si falla la llamada administrativa. Las dos operaciones pertenecen a sistemas distintos. Si se interrumpe la conexión durante el borrado, verifica el estado en ambos antes de reintentar.
 
-El backend guarda `sync_devices` y `sync_external_ids` para mapear IDs locales del celular a UUIDs del servidor. Esto evita duplicados si se ejecuta el bootstrap mas de una vez desde el mismo dispositivo.
+El dispositivo que inicia el borrado elimina también los datos locales, el PIN y la caché. Las copias locales de otros dispositivos y los archivos exportados se conservan allí. En un perfil exclusivamente local solo se borran los datos del dispositivo.
+
+### Sincronización en Android
+
+1. Actualiza la API antes de publicar la web y el APK. Configura Supabase en ambos clientes.
+2. En **Configuración → Sincronización**, inicia sesión con el correo Premium.
+3. Pulsa **Sincronizar cambios**. La web opera directamente sobre el servidor.
+4. Si hay conflictos, abre **Resolver conflictos manualmente**. Elige Celular o Web para cada registro, o aplica una opción a todos. Limpiar desmarca las opciones. **Resolver conflictos** aplica solo las filas seleccionadas.
+
+El celular conserva la última versión compartida de cada registro y las versiones web de los conflictos pendientes. Si se edita una versión mientras se revisa, se debe comparar de nuevo. La primera sincronización de instalaciones antiguas usa la fecha de la última sincronización como referencia. El servidor mantiene el mapeo de identificadores del dispositivo para que los reintentos no dupliquen los registros.
 
 Construccion Android conectada a produccion:
 
@@ -174,7 +181,8 @@ set SUPABASE_ANON_KEY=TU_SUPABASE_ANON_KEY
 Endpoints de sync:
 
 - `GET /sync/status`: valida usuario, premium y conteos del servidor.
-- `POST /sync/bootstrap`: sube snapshot local completo de servicios y pagos.
+- `POST /sync/exchange` intercambia cambios, devuelve los registros actualizados y detecta conflictos.
+- `POST /sync/bootstrap` (clientes anteriores): sube snapshot local completo de servicios y pagos.
 - `GET /sync/pull`: descarga snapshot servidor para el usuario autenticado.
 
 Pruebas de tienda recomendadas antes de publicar:
@@ -187,10 +195,9 @@ Pruebas de tienda recomendadas antes de publicar:
 
 Pendiente para activar produccion:
 
-- Conectar Supabase Auth/Firebase Auth para OTP real.
 - Conectar RevenueCat + Google Play Billing para entitlements reales.
 - Reemplazar el plan local de prueba por validacion backend.
-- Implementar motor de sync bidireccional y cola offline SQLite.
+- Evaluar una cola offline SQLite.
 
 ## Reglas implementadas
 
@@ -207,7 +214,7 @@ Pendiente para activar produccion:
 - Editar servicio crea snapshot en `service_versions`, cancela pagos recalculables desde `effective_from` y genera reemplazos sin tocar pagos pagados.
 - Cancelados se ocultan de calendario y busquedas de pagos por default; en reportes solo aparecen si se pide `include_cancelled`.
 - Pagos se listan en paginas de 90 registros con `limit` y `offset`; para meses con mas de 90 pagos se avanza por paginas manteniendo el mismo filtro.
-- Servicios se listan con limite visual de 30 registros y filtros por predio/objeto y estado.
+- Servicios se listan con limite visual de 30 registros y filtros por Entidad y estado.
 - Calendario devuelve pagos agrupados por fecha.
 - Reportes calcula cuanto se pago y cuanto se estima pagar por rango y servicio.
 - Export Excel genera un archivo `.xlsx` basico.

@@ -154,7 +154,9 @@ class PaymentsApi {
     if (localDatabase != null) {
       final payment = await localDatabase.getPayment(id);
       return localDatabase.updatePayment(
-        localDatabase.withCurrentStatus(payment.copyWith(clearPaid: true)),
+        localDatabase.withCurrentStatus(
+          payment.copyWith(clearPaid: true, status: PaymentStatus.future),
+        ),
       );
     }
     final data =

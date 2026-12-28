@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../shared/widgets/service_name_fields.dart';
+
 import '../../../shared/formatters.dart';
 import '../../../shared/date_picker.dart';
 import '../../../shared/app_preferences.dart';
@@ -104,20 +106,10 @@ class _ServiceFormDialogState extends State<ServiceFormDialog> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _textField(
-                  _objectController,
-                  'Objeto',
-                  Icons.location_city_outlined,
-                ),
-                _textField(
-                  _serviceController,
-                  'Servicio',
-                  Icons.home_repair_service_outlined,
-                ),
-                _textField(
-                  _providerController,
-                  'Proveedor',
-                  Icons.business_outlined,
+                ServiceNameFields(
+                  entity: _objectController,
+                  service: _serviceController,
+                  provider: _providerController,
                 ),
                 _textField(
                   _numberController,

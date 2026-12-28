@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../../../shared/widgets/service_name_fields.dart';
+
 import '../../../core/network/api_client.dart';
 import '../../../shared/dependencies.dart';
 import '../../../shared/date_picker.dart';
@@ -692,13 +694,9 @@ class _ServiceFilters extends StatelessWidget {
           children: [
             SizedBox(
               width: 220,
-              child: TextField(
-                controller: objectNameController,
-                decoration: const InputDecoration(
-                  labelText: 'Predio/objeto',
-                  prefixIcon: Icon(Icons.location_city_outlined),
-                ),
-                onSubmitted: (_) => onApply(),
+              child: ServiceNameFields(
+                entity: objectNameController,
+                onApply: onApply,
               ),
             ),
             SizedBox(
@@ -804,7 +802,7 @@ class _ServicesTable extends StatelessWidget {
           showCheckboxColumn: true,
           columns: const [
             DataColumn(label: Text('Icono')),
-            DataColumn(label: Text('Predio/objeto')),
+            DataColumn(label: Text('Entidad')),
             DataColumn(label: Text('Servicio')),
             DataColumn(label: Text('Proveedor')),
             DataColumn(label: Text('Estado')),

@@ -10,6 +10,38 @@ class ServicesApi {
   final ApiClient? _apiClient;
   final LocalAppDatabase? _localDatabase;
 
+  Future<Map<String, List<String>>> suggestions() async {
+    final local = _localDatabase;
+    final Map<String, dynamic> names;
+    if (local == null) {
+      names =
+          await _apiClient!.getJson('/services/suggestions')
+              as Map<String, dynamic>;
+    } else {
+      final data = await local.exportSyncSnapshot();
+      List<Object?> values(String field) => [
+        for (final item in data.services) item[field],
+        for (final item in data.payments) item['${field}_snapshot'],
+      ];
+      names = {
+        'entities': values('object_name'),
+        'services': values('service_name'),
+        'providers': values('provider_name'),
+      };
+    }
+    return names.map((key, items) {
+      final unique = <String, String>{};
+      for (final name in (items as List).whereType<String>()) {
+        final value = name.trim();
+        if (value.isNotEmpty) {
+          unique.putIfAbsent(value.toLowerCase(), () => value);
+        }
+      }
+      final sorted = unique.keys.toList()..sort();
+      return MapEntry(key, [for (final name in sorted) unique[name]!]);
+    });
+  }
+
   Future<List<ServiceAccount>> listServices({
     String? objectName,
     ServiceLifecycleStatus? status,

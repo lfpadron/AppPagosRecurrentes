@@ -326,7 +326,7 @@ class _ImportRowCard extends StatelessWidget {
           children: [
             Text(
               row.isDuplicate
-                  ? 'Coincidencia por objeto, servicio y proveedor / fila ${row.rowNumber}'
+                  ? 'Coincidencia por entidad, servicio y proveedor / fila ${row.rowNumber}'
                   : 'Nuevo servicio / fila ${row.rowNumber}',
               style: Theme.of(context).textTheme.titleSmall,
             ),

@@ -20,6 +20,7 @@ class LocalAppDatabase {
   static const _lastBootstrapAtKey = 'local_app_database:last_bootstrap_at';
   static const _lastPullAtKey = 'local_app_database:last_pull_at';
   static const _lastSyncAtKey = 'local_app_database:last_sync_at';
+  static const _exchangeKey = 'local_app_database:exchange';
   static const _currentSchemaVersion = 3;
   static final _random = Random();
 
@@ -93,7 +94,12 @@ class LocalAppDatabase {
           payment.status != PaymentStatus.paid &&
           !payment.dueDate.isBefore(_dateOnly(effectiveFrom));
       if (!replaceable) return payment;
-      return payment.copyWith(status: PaymentStatus.cancelledByRecalculation);
+      return payment.copyWith(
+        status: PaymentStatus.cancelledByRecalculation,
+        lastModifiedAt: normalized.lastModifiedAt,
+        lastModifiedDeviceId: normalized.lastModifiedDeviceId,
+        lastModifiedPlatform: normalized.lastModifiedPlatform,
+      );
     }).toList();
     await _writePayments(nextPayments);
 
@@ -332,9 +338,45 @@ class LocalAppDatabase {
     return LocalSyncSnapshot(
       deviceId: await _ensureDeviceId(preferences),
       schemaVersion: preferences.getInt(_schemaVersionKey) ?? 1,
-      services: (await _readServices()).map((service) => service.toJson()).toList(),
-      payments: (await _readPayments()).map((payment) => payment.toJson()).toList(),
+      storedServices: preferences.getString(_servicesKey),
+      storedPayments: preferences.getString(_paymentsKey),
+      services: (await _readServices())
+          .map((service) => service.toJson())
+          .toList(),
+      payments: (await _readPayments())
+          .map((payment) => payment.toJson())
+          .toList(),
     );
+  }
+
+  Future<Map<String, dynamic>> exchangeState() async {
+    final prefs = await SharedPreferences.getInstance();
+    return jsonDecode(prefs.getString(_exchangeKey) ?? '{}')
+        as Map<String, dynamic>;
+  }
+
+  Future<void> saveExchange({
+    required LocalSyncSnapshot sent,
+    required List<ServiceAccount> services,
+    required List<PaymentInstance> payments,
+    required Map<String, Object?> state,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    // Abort if the device was reset or edited during the network request.
+    if (prefs.getString(_deviceIdKey) != sent.deviceId ||
+        prefs.getString(_servicesKey) != sent.storedServices ||
+        prefs.getString(_paymentsKey) != sent.storedPayments) {
+      throw StateError(
+        'Los datos del celular cambiaron. Vuelve a sincronizar.',
+      );
+    }
+    await _writeServices(services);
+    await _writePayments(payments);
+    await prefs.setString(_exchangeKey, jsonEncode(state));
+    final now = DateTime.now().toUtc();
+    await _writeDateTimePreference(prefs, _lastBootstrapAtKey, now);
+    await _writeDateTimePreference(prefs, _lastPullAtKey, now);
+    await _writeDateTimePreference(prefs, _lastSyncAtKey, now);
   }
 
   Future<void> applyServerIdMappings({
@@ -561,6 +603,9 @@ class LocalAppDatabase {
             chargeAccount: service.chargeAccount,
             notes: service.notes,
             generatedBySystem: true,
+            lastModifiedAt: service.lastModifiedAt ?? DateTime.now().toUtc(),
+            lastModifiedPlatform: _platformName,
+            lastModifiedDeviceId: service.lastModifiedDeviceId,
           ),
         ),
       );
@@ -711,12 +756,16 @@ class LocalSyncSnapshot {
   const LocalSyncSnapshot({
     required this.deviceId,
     required this.schemaVersion,
+    required this.storedServices,
+    required this.storedPayments,
     required this.services,
     required this.payments,
   });
 
   final String deviceId;
   final int schemaVersion;
+  final String? storedServices;
+  final String? storedPayments;
   final List<Map<String, Object?>> services;
   final List<Map<String, Object?>> payments;
 }

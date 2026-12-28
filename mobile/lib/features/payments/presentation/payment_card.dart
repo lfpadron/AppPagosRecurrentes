@@ -74,7 +74,7 @@ class PaymentCard extends StatelessWidget {
               const SizedBox(height: 8),
               _InfoLine(
                 icon: Icons.location_city_outlined,
-                label: 'Objeto',
+                label: 'Entidad',
                 value: payment.objectName,
               ),
               const SizedBox(height: 4),

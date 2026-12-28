@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
@@ -282,7 +282,7 @@ def test_patch_payment_marks_server_modified_for_sync(session: Session) -> None:
         due_date=date.today(),
         estimated_amount=Decimal("50.00"),
     )
-    previous_modified_at = datetime(2026, 1, 1)
+    previous_modified_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
     payment.last_modified_at = previous_modified_at
     payment.last_modified_platform = "android"
     payment.last_modified_device_id = "device-android"
@@ -297,13 +297,13 @@ def test_patch_payment_marks_server_modified_for_sync(session: Session) -> None:
     )
 
     assert updated.notes == "Editado en web"
-    assert updated.last_modified_at > previous_modified_at
+    assert updated.last_modified_at.replace(tzinfo=timezone.utc) > previous_modified_at
     assert updated.last_modified_platform == "server"
     assert updated.last_modified_device_id is None
 
 
 def test_refresh_status_does_not_mark_server_modified_for_sync(session: Session) -> None:
-    previous_modified_at = datetime(2026, 1, 1)
+    previous_modified_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
     payment = PaymentInstance(
         user_id=USER_ID,
         payment_type=PaymentType.one_time,
@@ -325,7 +325,7 @@ def test_refresh_status_does_not_mark_server_modified_for_sync(session: Session)
 
     assert changed is True
     assert payment.status == PaymentStatus.overdue
-    assert payment.last_modified_at == previous_modified_at
+    assert payment.last_modified_at.replace(tzinfo=timezone.utc) == previous_modified_at
     assert payment.last_modified_platform == "android"
     assert payment.last_modified_device_id == "device-android"
 

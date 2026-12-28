@@ -8,6 +8,17 @@ class LocalJsonCache {
   static final instance = LocalJsonCache._();
   static const _prefix = 'app_pagos_cache:';
 
+  int _generation = 0;
+  int get generation => _generation;
+
+  Future<void> clear() async {
+    _generation++;
+    final prefs = await SharedPreferences.getInstance();
+    for (final key in prefs.getKeys().where((key) => key.startsWith(_prefix))) {
+      await prefs.remove(key);
+    }
+  }
+
   Future<void> write(String key, Object? data) async {
     final preferences = await SharedPreferences.getInstance();
     await preferences.setString(

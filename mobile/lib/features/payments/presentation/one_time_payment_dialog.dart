@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../shared/widgets/service_name_fields.dart';
+
 import '../../../shared/date_picker.dart';
 import '../../../shared/app_preferences.dart';
 import '../../../shared/formatters.dart';
@@ -58,20 +60,11 @@ class _OneTimePaymentDialogState extends State<OneTimePaymentDialog> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _field(
-                  _objectController,
-                  'Objeto',
-                  Icons.location_city_outlined,
-                ),
-                _field(
-                  _serviceController,
-                  'Concepto',
-                  Icons.receipt_long_outlined,
-                ),
-                _field(
-                  _providerController,
-                  'Proveedor',
-                  Icons.business_outlined,
+                ServiceNameFields(
+                  entity: _objectController,
+                  service: _serviceController,
+                  provider: _providerController,
+                  serviceLabel: 'Concepto',
                 ),
                 _field(
                   _numberController,

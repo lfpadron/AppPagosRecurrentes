@@ -229,7 +229,7 @@ def export_excel(
     sheet.append(
         [
             "id",
-            "objeto",
+            "entidad",
             "servicio",
             "proveedor",
             "tipo",

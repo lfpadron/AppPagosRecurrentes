@@ -1,12 +1,37 @@
 from datetime import date
 from uuid import UUID
 
-from sqlmodel import Session, select
+from sqlmodel import Session, delete, select
 
 from app.core.config import settings
 from app.models.base import utc_now
+from app.models.attachment import Attachment
+from app.models.payment_instance import PaymentInstance
+from app.models.service_account import ServiceAccount
+from app.models.service_exception import ServiceException
+from app.models.service_version import ServiceVersion
+from app.models.sync_device import SyncDevice
+from app.models.sync_external_id import SyncExternalId
 from app.models.user import User
 from app.models.user_entitlement import UserEntitlement
+from app.services.auth import delete_supabase_user
+
+
+def delete_account(session: Session, user: User) -> None:
+    user_id = user.id
+    services = select(ServiceAccount.id).where(ServiceAccount.user_id == user_id)
+    try:
+        for model in (ServiceException, ServiceVersion):
+            session.exec(delete(model).where(model.service_account_id.in_(services)))
+        for model in (Attachment, PaymentInstance, ServiceAccount, SyncExternalId, SyncDevice, UserEntitlement):
+            session.exec(delete(model).where(model.user_id == user_id))
+        session.delete(user)
+        session.flush()
+        delete_supabase_user(user_id)
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
 
 
 def ensure_user(session: Session, user_id: UUID) -> User:

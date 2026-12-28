@@ -8,6 +8,7 @@ from app.api.deps import get_current_user_id
 from app.db.session import get_session
 from app.models.base import utc_now
 from app.models.enums import ServiceLifecycleStatus
+from app.models.payment_instance import PaymentInstance
 from app.models.service_account import ServiceAccount
 from app.models.service_exception import ServiceException
 from app.models.service_version import ServiceVersion
@@ -29,6 +30,27 @@ from app.services.payment_generation import (
 from app.services.service_accounts import update_service_and_recalculate
 
 router = APIRouter(prefix="/services", tags=["services"])
+
+
+@router.get("/suggestions")
+def suggestions(
+    session: Session = Depends(get_session),
+    user_id: UUID = Depends(get_current_user_id),
+) -> dict[str, list[str]]:
+    # Include unique payments and historical names even outside the current page.
+    services = select(
+        ServiceAccount.object_name, ServiceAccount.service_name, ServiceAccount.provider_name
+    ).where(ServiceAccount.user_id == user_id)
+    payments = select(
+        PaymentInstance.object_name_snapshot,
+        PaymentInstance.service_name_snapshot,
+        PaymentInstance.provider_name_snapshot,
+    ).where(PaymentInstance.user_id == user_id)
+    rows = session.exec(services.union(payments)).all()
+    return {
+        key: sorted({row[i].strip() for row in rows if row[i].strip()}, key=str.casefold)
+        for i, key in enumerate(("entities", "services", "providers"))
+    }
 
 
 def _normalize_lifecycle(data: dict, effective_from: date) -> dict:

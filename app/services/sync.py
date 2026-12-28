@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
+from fastapi import HTTPException
 from sqlmodel import Session, select
 
 from app.models.base import utc_now
@@ -9,7 +10,9 @@ from app.models.service_account import ServiceAccount
 from app.models.sync_device import SyncDevice
 from app.models.sync_external_id import SyncExternalId
 from app.schemas.sync import (
+    SyncBatch,
     SyncBootstrapRequest,
+    SyncExchangeRequest,
     SyncBootstrapResponse,
     SyncConflict,
     SyncPaymentPayload,
@@ -21,7 +24,7 @@ def bootstrap_from_device(
     session: Session,
     *,
     user_id: UUID,
-    payload: SyncBootstrapRequest,
+    payload: SyncBatch,
 ) -> SyncBootstrapResponse:
     device = _touch_device(session, user_id=user_id, payload=payload)
     service_id_map: dict[str, str] = {}
@@ -38,7 +41,7 @@ def bootstrap_from_device(
             session,
             user_id=user_id,
             device_id=payload.device_id,
-            force=payload.force,
+            batch=payload,
             payload=service_payload,
         )
         if service is not None:
@@ -58,7 +61,7 @@ def bootstrap_from_device(
             user_id=user_id,
             device_id=payload.device_id,
             service_id_map=service_id_map,
-            force=payload.force,
+            batch=payload,
             payload=payment_payload,
         )
         if payment is not None:
@@ -76,7 +79,12 @@ def bootstrap_from_device(
     device.last_bootstrap_at = now
     device.updated_at = now
     session.add(device)
-    session.commit()
+    if isinstance(payload, SyncExchangeRequest):
+        if skipped_payments:
+            raise HTTPException(409, "Falta el servicio asociado a un pago. Vuelve a sincronizar.")
+        session.flush()
+    else:
+        session.commit()
 
     return SyncBootstrapResponse(
         imported_services=imported_services,
@@ -94,7 +102,7 @@ def _touch_device(
     session: Session,
     *,
     user_id: UUID,
-    payload: SyncBootstrapRequest,
+    payload: SyncBatch,
 ) -> SyncDevice:
     statement = (
         select(SyncDevice)
@@ -125,7 +133,7 @@ def _upsert_service(
     *,
     user_id: UUID,
     device_id: str,
-    force: bool,
+    batch: SyncBatch,
     payload: SyncServicePayload,
 ) -> tuple[ServiceAccount | None, str, SyncConflict | None]:
     server_id = _server_id_for_local(
@@ -135,7 +143,11 @@ def _upsert_service(
         entity_type="service",
         local_id=payload.id,
     )
-    service = session.get(ServiceAccount, server_id) if server_id else None
+    service = session.get(ServiceAccount, server_id, with_for_update=True) if server_id else None
+    if service is not None and service.user_id != user_id:
+        raise HTTPException(409, "El registro no pertenece a esta cuenta.")
+    if service is None and payload.choice:
+        raise HTTPException(409, "El registro cambió. Vuelve a sincronizar.")
     if service is None:
         service = ServiceAccount(
             id=_uuid_or_new(payload.id),
@@ -155,20 +167,21 @@ def _upsert_service(
         )
         return service, "created", None
 
-    if not force and _server_is_newer(service.last_modified_at, payload.last_modified_at):
-        _remember_mapping(
-            session,
-            user_id=user_id,
-            device_id=device_id,
-            entity_type="service",
-            local_id=payload.id,
-            server_id=service.id,
+    data = _service_data(payload)
+    decision = _merge_decision(batch, payload, service, dict(data))
+    if decision == "remote":
+        return service, "unchanged", None
+    if decision == "conflict":
+        return service, "conflict", SyncConflict(
+            entity_type="service", local_id=payload.id, server_id=service.id,
+            reason="both_changed" if isinstance(batch, SyncExchangeRequest) else "server_newer",
+            server_last_modified_at=_aware_utc(service.last_modified_at),
+            local_last_modified_at=payload.last_modified_at,
         )
-        return service, "conflict", _conflict("service", payload.id, service.id, service.last_modified_at, payload.last_modified_at)
 
-    for field, value in _service_data(payload).items():
+    data["version"] = max(service.version, payload.version)
+    for field, value in data.items():
         setattr(service, field, value)
-    service.version = max(service.version, payload.version)
     service.updated_at = utc_now()
     _apply_sync_metadata(service, payload.last_modified_at, payload.last_modified_platform, payload.last_modified_device_id)
     session.add(service)
@@ -189,7 +202,7 @@ def _upsert_payment(
     user_id: UUID,
     device_id: str,
     service_id_map: dict[str, str],
-    force: bool,
+    batch: SyncBatch,
     payload: SyncPaymentPayload,
 ) -> tuple[PaymentInstance | None, str, SyncConflict | None]:
     server_id = _server_id_for_local(
@@ -199,7 +212,11 @@ def _upsert_payment(
         entity_type="payment",
         local_id=payload.id,
     )
-    payment = session.get(PaymentInstance, server_id) if server_id else None
+    payment = session.get(PaymentInstance, server_id, with_for_update=True) if server_id else None
+    if payment is not None and payment.user_id != user_id:
+        raise HTTPException(409, "El registro no pertenece a esta cuenta.")
+    if payment is None and payload.choice:
+        raise HTTPException(409, "El registro cambió. Vuelve a sincronizar.")
     service_account_id = _mapped_service_id(
         session,
         user_id=user_id,
@@ -209,6 +226,11 @@ def _upsert_payment(
     )
     if payload.service_account_id is not None and service_account_id is None:
         return None, "skipped", None
+
+    if service_account_id is not None:
+        parent = session.get(ServiceAccount, service_account_id)
+        if parent is None or parent.user_id != user_id:
+            raise HTTPException(409, "El servicio asociado no está disponible en esta cuenta.")
 
     if payment is None:
         payment = PaymentInstance(
@@ -230,19 +252,20 @@ def _upsert_payment(
         )
         return payment, "created", None
 
-    if not force and _server_is_newer(payment.last_modified_at, payload.last_modified_at):
-        _remember_mapping(
-            session,
-            user_id=user_id,
-            device_id=device_id,
-            entity_type="payment",
-            local_id=payload.id,
-            server_id=payment.id,
+    data = _payment_data(payload)
+    decision = _merge_decision(batch, payload, payment, dict(data, service_account_id=service_account_id))
+    if decision == "remote":
+        return payment, "unchanged", None
+    if decision == "conflict":
+        return payment, "conflict", SyncConflict(
+            entity_type="payment", local_id=payload.id, server_id=payment.id,
+            reason="both_changed" if isinstance(batch, SyncExchangeRequest) else "server_newer",
+            server_last_modified_at=_aware_utc(payment.last_modified_at),
+            local_last_modified_at=payload.last_modified_at,
         )
-        return payment, "conflict", _conflict("payment", payload.id, payment.id, payment.last_modified_at, payload.last_modified_at)
 
     payment.service_account_id = service_account_id
-    for field, value in _payment_data(payload).items():
+    for field, value in data.items():
         setattr(payment, field, value)
     payment.updated_at = utc_now()
     _apply_sync_metadata(payment, payload.last_modified_at, payload.last_modified_platform, payload.last_modified_device_id)
@@ -342,6 +365,8 @@ def _remember_mapping(
     local_id: str,
     server_id: UUID,
 ) -> None:
+    if local_id == str(server_id):
+        return
     statement = (
         select(SyncExternalId)
         .where(SyncExternalId.user_id == user_id)
@@ -424,18 +449,35 @@ def _uuid_or_new(value: str) -> UUID:
     return _uuid_or_none(value) or uuid4()
 
 
-def _conflict(
-    entity_type: str,
-    local_id: str,
-    server_id: UUID,
-    server_last_modified_at: datetime | None,
-    local_last_modified_at: datetime | None,
-) -> SyncConflict:
-    return SyncConflict(
-        entity_type=entity_type,
-        local_id=local_id,
-        server_id=server_id,
-        reason="server_newer",
-        server_last_modified_at=server_last_modified_at,
-        local_last_modified_at=local_last_modified_at,
-    )
+def _merge_decision(
+    batch: SyncBatch,
+    record: SyncServicePayload | SyncPaymentPayload,
+    entity: ServiceAccount | PaymentInstance,
+    data: dict,
+) -> str:
+    local = _aware_utc(record.last_modified_at)
+    remote = _aware_utc(entity.last_modified_at)
+    if isinstance(batch, SyncBootstrapRequest):
+        return "conflict" if not batch.force and _server_is_newer(remote, local) else "local"
+
+    # Replaying a response lost in transit must not create a new edit.
+    if all(getattr(entity, field) == value for field, value in data.items()):
+        return "remote"
+    base = _aware_utc(record.base_modified_at)
+    if record.choice:
+        # For a manual choice the base is the exact web version displayed.
+        return record.choice if base == remote else "conflict"
+    if "base_modified_at" in record.model_fields_set:
+        if base is None:
+            return "conflict"
+        if local == base:
+            return "remote"
+        return "local" if remote == base else "conflict"
+
+    # Upgrade from the old client which only saved a device-wide timestamp.
+    last = _aware_utc(batch.last_sync_at)
+    if local is None or local == remote or (last and local <= last):
+        return "remote"
+    if last and remote and remote <= last:
+        return "local"
+    return "conflict"

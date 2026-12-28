@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../../../shared/widgets/service_name_fields.dart';
+
 import '../../../core/network/api_client.dart';
 import '../../../shared/app_preferences.dart';
 import '../../../shared/date_picker.dart';
@@ -162,13 +164,9 @@ class _ReportsPageState extends State<ReportsPage> {
             icon: Icons.tune_outlined,
             child: Column(
               children: [
-                TextField(
-                  controller: _objectNameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Predio/objeto',
-                    prefixIcon: Icon(Icons.location_city_outlined),
-                  ),
-                  onSubmitted: (_) => _refreshSummary(),
+                ServiceNameFields(
+                  entity: _objectNameController,
+                  onApply: _refreshSummary,
                 ),
                 const SizedBox(height: 12),
                 FutureBuilder<List<ServiceAccount>>(
@@ -692,7 +690,7 @@ List<List<Object?>> _paymentRows(
       'servicio_id',
       'tipo',
       'estado',
-      'predio_objeto',
+      'entidad',
       'servicio',
       'proveedor',
       'numero_servicio',
@@ -761,7 +759,7 @@ String _summaryCsv(PeriodReportSummary summary) {
     'campo,valor,moneda',
     'fecha_inicio,${isoDate(summary.startDate)},',
     'fecha_fin,${isoDate(summary.endDate)},',
-    'predio_objeto,${_csv(summary.objectName ?? '')},',
+    'entidad,${_csv(summary.objectName ?? '')},',
     'servicio_id,${summary.serviceAccountId ?? ''},',
     'proveedor,${_csv(summary.providerName ?? '')},',
     'pagos,${summary.paymentCount},',
@@ -779,7 +777,7 @@ List<List<Object?>> _summaryRows(PeriodReportSummary summary) {
     ['campo', 'valor', 'moneda'],
     ['fecha_inicio', isoDate(summary.startDate), null],
     ['fecha_fin', isoDate(summary.endDate), null],
-    ['predio_objeto', summary.objectName, null],
+    ['entidad', summary.objectName, null],
     ['servicio_id', summary.serviceAccountId, null],
     ['proveedor', summary.providerName, null],
     ['pagos', summary.paymentCount, null],

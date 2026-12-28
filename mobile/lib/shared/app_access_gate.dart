@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../core/config/app_config.dart';
 import 'app_preferences.dart';
 import 'auth/auth_session_controller.dart';
+import 'widgets/delete_account_button.dart';
 
 class AppAccessGate extends StatelessWidget {
   const AppAccessGate({required this.child, super.key});
@@ -14,7 +15,7 @@ class AppAccessGate extends StatelessWidget {
   Widget build(BuildContext context) {
     final isRemoteWeb = kIsWeb && !AppConfig.forceLocalData;
     if (isRemoteWeb) {
-      return _RemotePremiumGate(child: child);
+      return RemotePremiumGate(child: child);
     }
 
     return AnimatedBuilder(
@@ -25,6 +26,9 @@ class AppAccessGate extends StatelessWidget {
           return const _LocalUserSetupPage();
         }
         if (prefs.sessionClosed) {
+          if (_canUseEmail) {
+            return _EmailLoginPage(registeredEmail: prefs.localUserEmail);
+          }
           return const _SessionClosedPage();
         }
         if (prefs.requiresPinUnlock) {
@@ -103,6 +107,10 @@ class _LocalUserSetupPageState extends State<_LocalUserSetupPage> {
   }
 }
 
+bool get _canUseEmail =>
+    AuthSessionController.instance.isConfigured &&
+    (AppPreferences.instance.localUserEmail?.contains('@') ?? false);
+
 class _SessionClosedPage extends StatelessWidget {
   const _SessionClosedPage();
 
@@ -110,7 +118,7 @@ class _SessionClosedPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final prefs = AppPreferences.instance;
     return _AccessScaffold(
-      title: 'Sesion cerrada',
+      title: 'Sesión cerrada',
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -142,6 +150,7 @@ class _PinUnlockPage extends StatefulWidget {
 
 class _PinUnlockPageState extends State<_PinUnlockPage> {
   final _pinController = TextEditingController();
+  bool _recovering = false;
   String? _error;
 
   @override
@@ -152,6 +161,13 @@ class _PinUnlockPageState extends State<_PinUnlockPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (_recovering) {
+      return _EmailLoginPage(
+        registeredEmail: AppPreferences.instance.localUserEmail,
+        resetPin: true,
+        onCancel: () => setState(() => _recovering = false),
+      );
+    }
     return _AccessScaffold(
       title: 'PIN',
       child: Column(
@@ -183,6 +199,16 @@ class _PinUnlockPageState extends State<_PinUnlockPage> {
             icon: const Icon(Icons.lock_open_outlined),
             label: const Text('Desbloquear'),
           ),
+          if (_canUseEmail)
+            TextButton(
+              onPressed: () => setState(() => _recovering = true),
+              child: const Text('Olvidé mi PIN o contraseña'),
+            )
+          else
+            const Text(
+              'La recuperación requiere un correo registrado y conexión a Supabase.',
+              textAlign: TextAlign.center,
+            ),
         ],
       ),
     );
@@ -194,17 +220,10 @@ class _PinUnlockPageState extends State<_PinUnlockPage> {
   }
 }
 
-class _RemotePremiumGate extends StatefulWidget {
-  const _RemotePremiumGate({required this.child});
-
-  @override
-  State<_RemotePremiumGate> createState() => _RemotePremiumGateState();
+class RemotePremiumGate extends StatelessWidget {
+  const RemotePremiumGate({required this.child, super.key});
 
   final Widget child;
-}
-
-class _RemotePremiumGateState extends State<_RemotePremiumGate> {
-  bool _requestedProfile = false;
 
   @override
   Widget build(BuildContext context) {
@@ -216,15 +235,12 @@ class _RemotePremiumGateState extends State<_RemotePremiumGate> {
           return const _AuthNotConfiguredPage();
         }
         if (!auth.isSignedIn) {
-          _requestedProfile = false;
-          return const _PremiumWebLoginPage();
+          return const _EmailLoginPage();
         }
 
         if (auth.profile == null &&
             !auth.loadingProfile &&
-            auth.profileError == null &&
-            !_requestedProfile) {
-          _requestedProfile = true;
+            auth.profileError == null) {
           Future.microtask(() => auth.loadProfile());
         }
 
@@ -249,21 +265,33 @@ class _RemotePremiumGateState extends State<_RemotePremiumGate> {
           return _PremiumRequiredPage(email: auth.profile!.email);
         }
 
-        return widget.child;
+        return child;
       },
     );
   }
 }
 
-class _PremiumWebLoginPage extends StatefulWidget {
-  const _PremiumWebLoginPage();
+class _EmailLoginPage extends StatefulWidget {
+  const _EmailLoginPage({
+    this.registeredEmail,
+    this.resetPin = false,
+    this.onCancel,
+  });
+
+  final String? registeredEmail;
+  final bool resetPin;
+  final VoidCallback? onCancel;
 
   @override
-  State<_PremiumWebLoginPage> createState() => _PremiumWebLoginPageState();
+  State<_EmailLoginPage> createState() => _EmailLoginPageState();
 }
 
-class _PremiumWebLoginPageState extends State<_PremiumWebLoginPage> {
-  final _emailController = TextEditingController();
+class _EmailLoginPageState extends State<_EmailLoginPage> {
+  late final _emailController = TextEditingController(
+    text: widget.registeredEmail,
+  );
+  late bool _resetPin = widget.resetPin;
+  final _newPin = TextEditingController();
   final _otpController = TextEditingController();
   String? _error;
   String? _message;
@@ -274,21 +302,37 @@ class _PremiumWebLoginPageState extends State<_PremiumWebLoginPage> {
   void dispose() {
     _emailController.dispose();
     _otpController.dispose();
+    _newPin.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return _AccessScaffold(
-      title: 'Acceso Premium',
+      title: _resetPin
+          ? 'Recuperar acceso'
+          : widget.registeredEmail == null
+          ? 'Acceso Premium'
+          : 'Sesión cerrada',
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.workspace_premium_outlined, size: 48),
+          Icon(
+            widget.registeredEmail == null
+                ? Icons.workspace_premium_outlined
+                : Icons.lock_outline,
+            size: 48,
+          ),
+          if (widget.registeredEmail != null)
+            const Text(
+              'Usa el código que recibirás en tu correo para entrar sin contraseña.',
+              textAlign: TextAlign.center,
+            ),
           const SizedBox(height: 12),
           TextField(
             controller: _emailController,
             keyboardType: TextInputType.emailAddress,
+            readOnly: widget.registeredEmail != null || _sending || _validating,
             decoration: const InputDecoration(labelText: 'Correo registrado'),
           ),
           const SizedBox(height: 12),
@@ -297,7 +341,7 @@ class _PremiumWebLoginPageState extends State<_PremiumWebLoginPage> {
             maxLength: 6,
             keyboardType: TextInputType.number,
             decoration: const InputDecoration(
-              labelText: 'OTP',
+              labelText: 'Código de 6 dígitos',
               counterText: '',
             ),
           ),
@@ -306,6 +350,18 @@ class _PremiumWebLoginPageState extends State<_PremiumWebLoginPage> {
             Text(
               _error!,
               style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ],
+          if (_resetPin) ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _newPin,
+              maxLength: 4,
+              obscureText: true,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Nuevo PIN de 4 dígitos',
+              ),
             ),
           ],
           if (_message != null) ...[
@@ -319,15 +375,43 @@ class _PremiumWebLoginPageState extends State<_PremiumWebLoginPage> {
             alignment: WrapAlignment.center,
             children: [
               OutlinedButton.icon(
-                onPressed: _sending ? null : _sendOtp,
+                onPressed: _sending || _validating ? null : _sendOtp,
                 icon: const Icon(Icons.mail_outline),
-                label: Text(_sending ? 'Enviando...' : 'Enviar codigo'),
+                label: Text(_sending ? 'Enviando...' : 'Enviar código'),
               ),
               FilledButton.icon(
-                onPressed: _validating ? null : _validate,
+                onPressed: _sending || _validating ? null : _validate,
                 icon: const Icon(Icons.verified_user_outlined),
-                label: Text(_validating ? 'Validando...' : 'Validar acceso'),
+                label: Text(
+                  _validating
+                      ? 'Validando...'
+                      : _resetPin
+                      ? 'Restablecer PIN'
+                      : 'Validar acceso',
+                ),
               ),
+              if (widget.registeredEmail != null &&
+                  widget.onCancel == null &&
+                  AppPreferences.instance.hasPin)
+                TextButton(
+                  onPressed: _validating
+                      ? null
+                      : () => setState(() {
+                          _resetPin = !_resetPin;
+                          _error = null;
+                          _newPin.clear();
+                        }),
+                  child: Text(
+                    _resetPin
+                        ? 'Volver al acceso'
+                        : 'Olvidé mi PIN o contraseña',
+                  ),
+                ),
+              if (widget.onCancel != null)
+                TextButton(
+                  onPressed: _validating ? null : widget.onCancel,
+                  child: const Text('Volver'),
+                ),
             ],
           ),
         ],
@@ -347,10 +431,16 @@ class _PremiumWebLoginPageState extends State<_PremiumWebLoginPage> {
       _message = null;
     });
     try {
-      await AuthSessionController.instance.sendOtp(email);
-      setState(() => _message = 'Codigo enviado. Revisa tu correo.');
+      await AuthSessionController.instance.sendOtp(
+        email,
+        existingOnly:
+            widget.registeredEmail != null &&
+            AppPreferences.instance.linkedUserId != null,
+      );
+      if (!mounted) return;
+      setState(() => _message = 'Código enviado. Revisa tu correo.');
     } catch (error) {
-      setState(() => _error = formatAuthError(error));
+      if (mounted) setState(() => _error = formatAuthError(error));
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -360,7 +450,14 @@ class _PremiumWebLoginPageState extends State<_PremiumWebLoginPage> {
     final email = _emailController.text.trim().toLowerCase();
     final otp = _otpController.text.trim();
     if (!email.contains('@') || !RegExp(r'^\d{6}$').hasMatch(otp)) {
-      setState(() => _error = 'Correo u OTP invalido.');
+      setState(
+        () => _error = 'Verifica tu correo y el código de seis dígitos.',
+      );
+      return;
+    }
+    final pin = _newPin.text.trim();
+    if (_resetPin && !RegExp(r'^\d{4}$').hasMatch(pin)) {
+      setState(() => _error = 'El PIN debe tener 4 dígitos.');
       return;
     }
     setState(() {
@@ -369,8 +466,15 @@ class _PremiumWebLoginPageState extends State<_PremiumWebLoginPage> {
     });
     try {
       await AuthSessionController.instance.verifyOtp(email, otp);
+      if (widget.registeredEmail != null) {
+        final prefs = AppPreferences.instance;
+        if (_resetPin) await prefs.setPin(pin);
+        if (prefs.sessionClosed) {
+          await prefs.reopenSession(verifiedByEmail: true);
+        }
+      }
     } catch (error) {
-      setState(() => _error = formatAuthError(error));
+      if (mounted) setState(() => _error = formatAuthError(error));
     } finally {
       if (mounted) setState(() => _validating = false);
     }
@@ -416,16 +520,15 @@ class _AuthErrorPage extends StatelessWidget {
           Text(message, textAlign: TextAlign.center),
           const SizedBox(height: 16),
           FilledButton.icon(
-            onPressed: () => AuthSessionController.instance.loadProfile(
-              force: true,
-            ),
+            onPressed: () =>
+                AuthSessionController.instance.loadProfile(force: true),
             icon: const Icon(Icons.refresh),
             label: const Text('Reintentar'),
           ),
           const SizedBox(height: 8),
           TextButton(
             onPressed: AuthSessionController.instance.signOut,
-            child: const Text('Cerrar sesion'),
+            child: const Text('Cerrar sesión'),
           ),
         ],
       ),
@@ -457,8 +560,9 @@ class _PremiumRequiredPage extends StatelessWidget {
           OutlinedButton.icon(
             onPressed: AuthSessionController.instance.signOut,
             icon: const Icon(Icons.logout),
-            label: const Text('Cerrar sesion'),
+            label: const Text('Cerrar sesión'),
           ),
+          const DeleteAccountButton(),
         ],
       ),
     );
@@ -476,10 +580,12 @@ class _AccessScaffold extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: Card(
-            child: Padding(padding: const EdgeInsets.all(20), child: child),
+        child: SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Card(
+              child: Padding(padding: const EdgeInsets.all(20), child: child),
+            ),
           ),
         ),
       ),

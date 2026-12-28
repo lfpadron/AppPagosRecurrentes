@@ -1,6 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+
+import '../../../shared/widgets/delete_account_button.dart';
 
 import '../../../core/config/app_config.dart';
+import '../../../core/network/api_client.dart';
 import '../../../core/storage/local_app_database.dart';
 import '../../../features/sync/data/sync_api.dart';
 import '../../../shared/app_preferences.dart';
@@ -181,28 +187,30 @@ class _SettingsPageState extends State<SettingsPage> {
             emailController: _emailController,
           ),
           const SizedBox(height: 12),
-          _PinCard(pinController: _pinController),
+          if (isAndroidApp || AppConfig.forceLocalData)
+            _PinCard(pinController: _pinController),
           const SizedBox(height: 12),
-          _PlanCard(),
+          if (!AuthSessionController.instance.isConfigured) _PlanCard(),
           const SizedBox(height: 12),
           _SyncPrepCard(
             localDatabase: _localDatabase,
             syncApi: DependenciesScope.of(context).syncApi,
           ),
           const SizedBox(height: 12),
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.workspace_premium_outlined),
-              title: const Text('Plan Pro'),
-              subtitle: const Text(
-                'Preparado para RevenueCat, Google Play y limites premium.',
-              ),
-              trailing: FilledButton(
-                onPressed: null,
-                child: const Text('Pronto'),
+          if (!AuthSessionController.instance.isConfigured)
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.workspace_premium_outlined),
+                title: const Text('Plan Pro'),
+                subtitle: const Text(
+                  'Preparado para RevenueCat, Google Play y limites premium.',
+                ),
+                trailing: FilledButton(
+                  onPressed: null,
+                  child: const Text('Pronto'),
+                ),
               ),
             ),
-          ),
           const SizedBox(height: 12),
           Card(
             child: ListTile(
@@ -249,53 +257,69 @@ class _ProfileCard extends StatelessWidget {
             if (emailController.text != (prefs.localUserEmail ?? '')) {
               emailController.text = prefs.localUserEmail ?? '';
             }
-            final remoteAuth = AppConfig.supabaseAuthEnabled;
+            final auth = AuthSessionController.instance;
+            final local =
+                isAndroidApp || AppConfig.forceLocalData || !auth.isConfigured;
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Usuario local',
+                  local ? 'Usuario local' : 'Mi cuenta',
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 12),
-                TextField(
-                  controller: nameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Nombre',
-                    prefixIcon: Icon(Icons.person_outline),
+                if (local) ...[
+                  TextField(
+                    controller: nameController,
+                    decoration: const InputDecoration(
+                      labelText: 'Nombre',
+                      prefixIcon: Icon(Icons.person_outline),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: emailController,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(
-                    labelText: 'Correo',
-                    prefixIcon: Icon(Icons.mail_outline),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: emailController,
+                    readOnly: prefs.linkedUserId != null,
+                    keyboardType: TextInputType.emailAddress,
+                    decoration: const InputDecoration(
+                      labelText: 'Correo',
+                      prefixIcon: Icon(Icons.mail_outline),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
+                  const SizedBox(height: 12),
+                ] else
+                  Text(auth.userEmail ?? ''),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    FilledButton.icon(
-                      onPressed: () => prefs.setLocalUser(
-                        name: nameController.text,
-                        email: emailController.text,
+                    if (local)
+                      FilledButton.icon(
+                        onPressed: () => prefs.setLocalUser(
+                          name: nameController.text,
+                          email: emailController.text,
+                        ),
+                        icon: const Icon(Icons.save_outlined),
+                        label: const Text('Guardar usuario'),
                       ),
-                      icon: const Icon(Icons.save_outlined),
-                      label: const Text('Guardar usuario'),
-                    ),
                     OutlinedButton.icon(
-                      onPressed: remoteAuth
-                          ? AuthSessionController.instance.signOut
-                          : prefs.hasLocalUser
-                          ? prefs.closeSession
-                          : null,
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        try {
+                          if (local) await prefs.closeSession();
+                          await auth.signOut();
+                        } catch (error) {
+                          if (messenger.mounted) {
+                            messenger.showSnackBar(
+                              SnackBar(content: Text(formatAuthError(error))),
+                            );
+                          }
+                        }
+                      },
                       icon: const Icon(Icons.logout),
-                      label: const Text('Cerrar sesion'),
+                      label: const Text('Cerrar sesión'),
                     ),
+                    const DeleteAccountButton(),
                   ],
                 ),
               ],
@@ -444,7 +468,37 @@ class _SyncPrepCard extends StatefulWidget {
 }
 
 class _SyncPrepCardState extends State<_SyncPrepCard> {
-  final _syncEmailController = TextEditingController();
+  final _syncEmailController = TextEditingController(
+    text: AppPreferences.instance.localUserEmail,
+  );
+  List<SyncConflict> _conflicts = [];
+
+  @override
+  void initState() {
+    super.initState();
+    final id = AuthSessionController.instance.userId;
+    if (isAndroidApp && id != null) _restorePending(id);
+  }
+
+  Future<void> _restorePending(String id) async {
+    try {
+      final pending = await widget.syncApi.pendingConflicts(id);
+      if (mounted && !_syncing && pending.isNotEmpty) {
+        setState(() {
+          _conflicts = pending;
+          _message = 'Se detectaron conflictos';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'No se pudieron leer los conflictos. Vuelve a sincronizar.',
+        );
+      }
+    }
+  }
+
   final _syncOtpController = TextEditingController();
   bool _sendingOtp = false;
   bool _validatingOtp = false;
@@ -472,7 +526,7 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Sincronizacion',
+                  'Sincronización',
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 12),
@@ -483,7 +537,7 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
                 else
                   const Text('Modo web: datos directos del servidor.'),
                 const SizedBox(height: 12),
-                if (!AppConfig.supabaseAuthEnabled)
+                if (!auth.isConfigured)
                   const Text(
                     'Configura Supabase para activar sync con el servidor.',
                   )
@@ -497,7 +551,7 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
                     onValidateOtp: _validateSyncOtp,
                   )
                 else ...[
-                  Text('Sesion: ${auth.userEmail ?? '-'}'),
+                  Text('Sesión: ${auth.userEmail ?? '-'}'),
                   const SizedBox(height: 8),
                   if (isAndroidApp)
                     Wrap(
@@ -505,40 +559,24 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
                       runSpacing: 8,
                       children: [
                         FilledButton.icon(
-                          onPressed: _syncing ? null : _bootstrapLocal,
-                          icon: const Icon(Icons.cloud_upload_outlined),
+                          onPressed: _syncing ? null : () => _synchronize(),
+                          icon: const Icon(Icons.sync),
                           label: Text(
-                            _syncing
-                                ? 'Sincronizando...'
-                                : 'Subir datos locales',
+                            _syncing ? 'Sincronizando…' : 'Sincronizar cambios',
                           ),
                         ),
                         OutlinedButton.icon(
-                          onPressed: _syncing
+                          onPressed: _syncing || _conflicts.isEmpty
                               ? null
-                              : () => _bootstrapLocal(force: true),
-                          icon: const Icon(Icons.priority_high_outlined),
-                          label: const Text('Forzar subida'),
-                        ),
-                        FilledButton.tonalIcon(
-                          onPressed: _syncing ? null : _pullRemote,
-                          icon: const Icon(Icons.cloud_download_outlined),
-                          label: Text(
-                            _syncing
-                                ? 'Sincronizando...'
-                                : 'Descargar cambios',
-                          ),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: _showConflictDemo,
+                              : _resolve,
                           icon: const Icon(Icons.merge_type_outlined),
-                          label: const Text('Probar conflicto'),
+                          label: const Text('Resolver conflictos manualmente'),
                         ),
                       ],
                     )
                   else
                     const Text(
-                      'La web trabaja directo con el servidor. La subida y descarga de datos locales solo esta disponible en Android.',
+                      'La web guarda los cambios en el servidor. Para actualizar el celular, usa “Sincronizar cambios” en Android.',
                     ),
                 ],
                 if (_message != null) ...[
@@ -549,7 +587,9 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
                   const SizedBox(height: 8),
                   Text(
                     _error!,
-                    style: TextStyle(color: Theme.of(context).colorScheme.error),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
                   ),
                 ],
               ],
@@ -572,10 +612,15 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
       _message = null;
     });
     try {
-      await AuthSessionController.instance.sendOtp(email);
-      setState(() => _message = 'Codigo enviado. Revisa tu correo.');
+      await AuthSessionController.instance.sendOtp(
+        email,
+        existingOnly: AppPreferences.instance.linkedUserId != null,
+      );
+      if (mounted) {
+        setState(() => _message = 'Código enviado. Revisa tu correo.');
+      }
     } catch (error) {
-      setState(() => _error = formatAuthError(error));
+      if (mounted) setState(() => _error = formatAuthError(error));
     } finally {
       if (mounted) setState(() => _sendingOtp = false);
     }
@@ -595,122 +640,76 @@ class _SyncPrepCardState extends State<_SyncPrepCard> {
     });
     try {
       await AuthSessionController.instance.verifyOtp(email, otp);
-      setState(() => _message = 'Sesion validada.');
+      if (!mounted) return;
+      _syncOtpController.clear();
+      setState(() => _message = 'Sesión validada.');
+      await _restorePending(AuthSessionController.instance.userId!);
     } catch (error) {
-      setState(() => _error = formatAuthError(error));
+      if (mounted) setState(() => _error = formatAuthError(error));
     } finally {
       if (mounted) setState(() => _validatingOtp = false);
     }
   }
 
-  Future<void> _bootstrapLocal({bool force = false}) async {
-    var offerForce = false;
-    setState(() {
-      _syncing = true;
-      _error = null;
-      _message = null;
-    });
-    try {
-      final status = await widget.syncApi.status();
-      if (!status.isPremium) {
-        setState(() => _error = 'La sincronizacion requiere plan Premium.');
-        return;
-      }
-      final result = await widget.syncApi.bootstrapLocal(force: force);
-      offerForce = isAndroidApp && !force && result.conflictCount > 0;
-      final conflictNote = offerForce
-          ? ' Algunos registros no se reemplazaron porque el servidor tenia cambios mas recientes.'
-          : force && result.conflictCount > 0
-          ? ' La subida forzada devolvio conflictos; verifica que el backend desplegado tenga la version mas reciente.'
-          : '';
-      setState(() {
-        _message =
-            '${force ? 'Subida forzada lista' : 'Bootstrap listo'}. '
-            'Servicios: ${result.importedServices} nuevos, '
-            '${result.updatedServices} actualizados. Pagos: '
-            '${result.importedPayments} nuevos, ${result.updatedPayments} actualizados, '
-            '${result.skippedPayments} omitidos. Conflictos: ${result.conflictCount}.'
-            '$conflictNote';
-      });
-    } catch (error) {
-      setState(() => _error = error.toString());
-    } finally {
-      if (mounted) setState(() => _syncing = false);
-    }
-    if (offerForce && mounted) {
-      final forceUpload = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Conflictos detectados'),
-          content: const Text(
-            'El servidor conserva registros mas recientes. Si el celular tiene la informacion correcta, puedes reemplazarlos con los datos locales.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('Conservar servidor'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('Usar celular'),
-            ),
-          ],
-        ),
-      );
-      if (forceUpload == true && mounted) {
-        await _bootstrapLocal(force: true);
-      }
-    }
-  }
-
-  Future<void> _pullRemote() async {
-    setState(() {
-      _syncing = true;
-      _error = null;
-      _message = null;
-    });
-    try {
-      final status = await widget.syncApi.status();
-      if (!status.isPremium) {
-        setState(() => _error = 'La sincronizacion requiere plan Premium.');
-        return;
-      }
-      final result = await widget.syncApi.pullFromServer();
-      setState(() {
-        _message =
-            'Descarga lista. Servicios: ${result.importedServices} nuevos, '
-            '${result.updatedServices} actualizados, '
-            '${result.keptLocalServices} conservados en celular. Pagos: '
-            '${result.importedPayments} nuevos, '
-            '${result.updatedPayments} actualizados, '
-            '${result.keptLocalPayments} conservados en celular. '
-            'Conflictos: ${result.conflictCount}.';
-      });
-    } catch (error) {
-      setState(() => _error = error.toString());
-    } finally {
-      if (mounted) setState(() => _syncing = false);
-    }
-  }
-
-  Future<void> _showConflictDemo() async {
-    await showDialog<SyncConflictResolution>(
+  Future<void> _resolve() async {
+    final choices = await showDialog<SyncChoices>(
       context: context,
-      builder: (context) => SyncConflictDialog(
-        local: SyncConflictCandidate(
-          title: 'Version celular',
-          subtitle: 'Pago marcado como pagado',
-          platform: 'android',
-          modifiedAt: DateTime.now().subtract(const Duration(minutes: 4)),
-        ),
-        remote: SyncConflictCandidate(
-          title: 'Version web',
-          subtitle: 'Pago cancelado',
-          platform: 'web',
-          modifiedAt: DateTime.now().subtract(const Duration(minutes: 2)),
+      builder: (_) => SyncConflictDialog(conflicts: _conflicts),
+    );
+    if (mounted && choices != null && choices.isNotEmpty) {
+      await _synchronize(choices);
+    }
+  }
+
+  Future<void> _synchronize([SyncChoices? choices]) async {
+    final id = AuthSessionController.instance.userId;
+    if (id == null || _syncing) return;
+    setState(() {
+      _syncing = true;
+      _message = null;
+      _error = null;
+    });
+    final navigator = Navigator.of(context, rootNavigator: true);
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => const PopScope(
+          canPop: false,
+          child: AlertDialog(
+            content: Row(
+              children: [
+                CircularProgressIndicator(),
+                SizedBox(width: 16),
+                Expanded(child: Text('Sincronizando cambios…')),
+              ],
+            ),
+          ),
         ),
       ),
     );
+    try {
+      final pending = await widget.syncApi.synchronize(id, choices: choices);
+      _conflicts = pending;
+      _message = pending.isEmpty
+          ? 'Cambios sincronizados correctamente'
+          : 'Se detectaron conflictos';
+    } catch (error) {
+      _error = switch (error) {
+        TimeoutException() || http.ClientException() =>
+          'No se pudo contactar al servidor. Revisa tu conexión y vuelve a sincronizar.',
+        ApiException(statusCode: 401) =>
+          'Tu sesión expiró. Inicia sesión de nuevo.',
+        ApiException(statusCode: 404) =>
+          'El servidor aún no admite la sincronización bidireccional. Actualiza la API.',
+        ApiException(statusCode: 422) =>
+          'El servidor rechazó un registro. Revisa los datos e intenta de nuevo.',
+        _ => 'No se pudo sincronizar. ${formatAuthError(error)}',
+      };
+    } finally {
+      if (navigator.mounted) navigator.pop();
+      if (mounted) setState(() => _syncing = false);
+    }
   }
 }
 
@@ -721,39 +720,11 @@ class _LocalSyncMetadata extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        FutureBuilder<String>(
-          future: localDatabase.storedDeviceId(),
-          builder: (context, snapshot) =>
-              Text('Dispositivo: ${snapshot.data ?? '-'}'),
-        ),
-        FutureBuilder<int>(
-          future: localDatabase.storedSchemaVersion(),
-          builder: (context, snapshot) => Text(
-            'Esquema local: ${snapshot.data ?? LocalAppDatabase.currentSchemaVersion}',
-          ),
-        ),
-        FutureBuilder<DateTime?>(
-          future: localDatabase.storedLastBootstrapAt(),
-          builder: (context, snapshot) => Text(
-            'Ultimo bootstrap: ${snapshot.data == null ? '-' : formatDateTime(snapshot.data!)}',
-          ),
-        ),
-        FutureBuilder<DateTime?>(
-          future: localDatabase.storedLastPullAt(),
-          builder: (context, snapshot) => Text(
-            'Ultima descarga: ${snapshot.data == null ? '-' : formatDateTime(snapshot.data!)}',
-          ),
-        ),
-        FutureBuilder<DateTime?>(
-          future: localDatabase.storedLastSyncAt(),
-          builder: (context, snapshot) => Text(
-            'Ultimo sync: ${snapshot.data == null ? '-' : formatDateTime(snapshot.data!)}',
-          ),
-        ),
-      ],
+    return FutureBuilder<DateTime?>(
+      future: localDatabase.storedLastSyncAt(),
+      builder: (context, snapshot) => Text(
+        'Última sincronización: ${snapshot.data == null ? 'Sin registros' : formatDateTime(snapshot.data!)}',
+      ),
     );
   }
 }
@@ -862,6 +833,7 @@ class _SyncLoginForm extends StatelessWidget {
       children: [
         TextField(
           controller: emailController,
+          readOnly: AppPreferences.instance.linkedUserId != null,
           keyboardType: TextInputType.emailAddress,
           decoration: const InputDecoration(
             labelText: 'Correo Premium',

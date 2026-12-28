@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     auth_provider: str = "local"
     supabase_url: str = ""
     supabase_anon_key: str = ""
+    supabase_service_role_key: str = ""
     require_premium_for_api: bool = False
     premium_email_allowlist: str = ""
     generation_horizon_months: int = 36

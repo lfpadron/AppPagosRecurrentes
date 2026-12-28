@@ -52,6 +52,9 @@ void main() {
         userId: 'user-1',
         httpClient: MockClient((request) async {
           final query = request.url.queryParameters;
+          if (request.url.path == '/services/suggestions') {
+            return http.Response('{}', 200);
+          }
           if (request.url.path == '/services') return http.Response('[]', 200);
           if (request.url.path == '/reports/period-summary') {
             summaryFilters = query;
@@ -152,7 +155,8 @@ void main() {
       final objectField = find.byWidgetPredicate(
         (widget) =>
             widget is TextField &&
-            widget.decoration?.labelText == 'Predio/objeto',
+            widget.decoration?.label is Text &&
+            (widget.decoration!.label as Text).data == 'Entidad',
       );
       final providerField = find.byWidgetPredicate(
         (widget) =>
@@ -192,7 +196,7 @@ void main() {
           'servicio_id',
           'tipo',
           'estado',
-          'predio_objeto',
+          'entidad',
           'servicio',
           'proveedor',
           'numero_servicio',

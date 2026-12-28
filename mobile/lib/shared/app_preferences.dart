@@ -26,6 +26,7 @@ class AppPreferences extends ChangeNotifier {
   static const _defaultCurrencyKey = 'app_preferences:default_currency';
   static const _localUserNameKey = 'app_preferences:local_user_name';
   static const _localUserEmailKey = 'app_preferences:local_user_email';
+  static const _linkedUserIdKey = 'app_preferences:linked_user_id';
   static const _sessionClosedKey = 'app_preferences:session_closed';
   static const _subscriptionPlanKey = 'app_preferences:subscription_plan';
   static const _pinSaltKey = 'app_preferences:pin_salt';
@@ -39,6 +40,7 @@ class AppPreferences extends ChangeNotifier {
   String defaultCurrency = 'MXN';
   String? localUserName;
   String? localUserEmail;
+  String? linkedUserId;
   bool sessionClosed = false;
   bool isPinUnlocked = false;
   String? _pinSalt;
@@ -82,12 +84,11 @@ class AppPreferences extends ChangeNotifier {
       preferences.getString(_subscriptionPlanKey),
       SubscriptionPlan.economic,
     );
-    generationHorizonMonths =
-        preferences.getInt(_generationHorizonKey) ?? generationHorizonMonths;
-    defaultCurrency =
-        preferences.getString(_defaultCurrencyKey) ?? defaultCurrency;
+    generationHorizonMonths = preferences.getInt(_generationHorizonKey) ?? 36;
+    defaultCurrency = preferences.getString(_defaultCurrencyKey) ?? 'MXN';
     localUserName = preferences.getString(_localUserNameKey);
     localUserEmail = preferences.getString(_localUserEmailKey);
+    linkedUserId = preferences.getString(_linkedUserIdKey);
     sessionClosed = preferences.getBool(_sessionClosedKey) ?? false;
     _pinSalt = preferences.getString(_pinSaltKey);
     _pinHash = preferences.getString(_pinHashKey);
@@ -138,13 +139,41 @@ class AppPreferences extends ChangeNotifier {
     required String email,
   }) async {
     localUserName = name.trim();
-    localUserEmail = email.trim().toLowerCase();
+    if (linkedUserId == null) localUserEmail = email.trim().toLowerCase();
     sessionClosed = false;
     final preferences = await SharedPreferences.getInstance();
     await preferences.setString(_localUserNameKey, localUserName ?? '');
     await preferences.setString(_localUserEmailKey, localUserEmail ?? '');
     await preferences.setBool(_sessionClosedKey, false);
     notifyListeners();
+  }
+
+  Future<void> linkVerifiedAccount(String userId, String email) async {
+    if (linkedUserId != null && linkedUserId != userId) {
+      throw StateError('Esta cuenta no corresponde al usuario del celular.');
+    }
+    final prefs = await SharedPreferences.getInstance();
+    localUserEmail = email.trim().toLowerCase();
+    linkedUserId = userId;
+    await prefs.setString(_localUserEmailKey, localUserEmail!);
+    await prefs.setString(_linkedUserIdKey, userId);
+    notifyListeners();
+  }
+
+  Future<void> eraseLocalAccount() async {
+    final prefs = await SharedPreferences.getInstance();
+    for (final key in prefs.getKeys()) {
+      if (key.startsWith('app_preferences:') ||
+          key.startsWith('local_app_database:') ||
+          key.startsWith('app_pagos_cache:')) {
+        if (!await prefs.remove(key)) {
+          throw StateError(
+            'No se pudieron borrar todos los datos del dispositivo.',
+          );
+        }
+      }
+    }
+    await load();
   }
 
   Future<void> closeSession() async {
@@ -155,9 +184,9 @@ class AppPreferences extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> reopenSession() async {
+  Future<void> reopenSession({bool verifiedByEmail = false}) async {
     sessionClosed = false;
-    isPinUnlocked = !hasPin;
+    isPinUnlocked = verifiedByEmail || !hasPin;
     final preferences = await SharedPreferences.getInstance();
     await preferences.setBool(_sessionClosedKey, false);
     notifyListeners();

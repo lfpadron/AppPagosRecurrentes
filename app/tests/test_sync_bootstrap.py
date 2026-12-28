@@ -132,7 +132,7 @@ def test_sync_status_exposes_server_devices(session: Session) -> None:
     assert status.device_count == 1
     assert len(status.devices) == 1
     assert status.devices[0].device_id == "device-android-test"
-    assert status.devices[0].last_bootstrap_at == bootstrap_at.replace(tzinfo=None)
+    assert status.devices[0].last_bootstrap_at.replace(tzinfo=timezone.utc) == bootstrap_at
 
 
 def _bootstrap_payload() -> SyncBootstrapRequest:

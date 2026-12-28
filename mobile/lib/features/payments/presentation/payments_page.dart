@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../shared/widgets/service_name_fields.dart';
+
 import '../../../core/network/api_client.dart';
 import '../../../shared/app_preferences.dart';
 import '../../../shared/dependencies.dart';
@@ -850,13 +852,9 @@ class _PaymentFilters extends StatelessWidget {
             ),
             SizedBox(
               width: 190,
-              child: TextField(
-                controller: objectNameController,
-                decoration: const InputDecoration(
-                  labelText: 'Predio/objeto',
-                  prefixIcon: Icon(Icons.location_city_outlined),
-                ),
-                onSubmitted: (_) => onApply(),
+              child: ServiceNameFields(
+                entity: objectNameController,
+                onApply: onApply,
               ),
             ),
             SizedBox(

@@ -14,6 +14,21 @@ class AuthenticatedUser:
     name: str | None = None
 
 
+def delete_supabase_user(user_id: UUID) -> None:
+    key = settings.supabase_service_role_key.strip()
+    if not settings.supabase_url or not key:
+        raise HTTPException(503, "El servidor aún no está configurado para borrar cuentas.")
+    try:
+        response = httpx.delete(
+            f"{settings.supabase_url.rstrip('/')}/auth/v1/admin/users/{user_id}",
+            headers={"Authorization": f"Bearer {key}", "apikey": key},
+            timeout=10.0,
+        )
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "No se pudo confirmar el borrado de la cuenta. Intenta de nuevo.") from exc
+
+
 def verify_supabase_token(token: str) -> AuthenticatedUser:
     if not settings.supabase_url or not settings.supabase_anon_key:
         raise HTTPException(

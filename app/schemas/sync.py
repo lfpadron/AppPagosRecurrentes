@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -33,7 +33,14 @@ class SyncStatusResponse(BaseModel):
     devices: list[SyncDeviceStatus] = Field(default_factory=list)
 
 
-class SyncServicePayload(BaseModel):
+class SyncRecord(BaseModel):
+    # Last version shared by this device and the server. An explicit null
+    # means that an earlier exchange left the record unresolved.
+    base_modified_at: datetime | None = None
+    choice: Literal["local", "remote"] | None = None
+
+
+class SyncServicePayload(SyncRecord):
     id: str
     active: bool = True
     status: ServiceLifecycleStatus = ServiceLifecycleStatus.active
@@ -64,7 +71,7 @@ class SyncServicePayload(BaseModel):
     last_modified_device_id: str | None = None
 
 
-class SyncPaymentPayload(BaseModel):
+class SyncPaymentPayload(SyncRecord):
     id: str
     service_account_id: str | None = None
     payment_type: PaymentType
@@ -91,13 +98,20 @@ class SyncPaymentPayload(BaseModel):
     last_modified_device_id: str | None = None
 
 
-class SyncBootstrapRequest(BaseModel):
+class SyncBatch(BaseModel):
     device_id: str = Field(min_length=1, max_length=160)
     platform: str = Field(default="android", max_length=32)
     app_schema_version: int | None = None
-    force: bool = False
     services: list[SyncServicePayload] = Field(default_factory=list)
     payments: list[SyncPaymentPayload] = Field(default_factory=list)
+
+
+class SyncBootstrapRequest(SyncBatch):
+    force: bool = False
+
+
+class SyncExchangeRequest(SyncBatch):
+    last_sync_at: datetime | None = None
 
 
 class SyncConflict(BaseModel):
@@ -123,3 +137,9 @@ class SyncBootstrapResponse(BaseModel):
 class SyncPullResponse(BaseModel):
     services: list[dict[str, Any]]
     payments: list[dict[str, Any]]
+
+
+class SyncExchangeResponse(SyncPullResponse):
+    service_id_map: dict[str, str]
+    payment_id_map: dict[str, str]
+    conflicts: list[SyncConflict]
