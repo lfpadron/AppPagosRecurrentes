@@ -37,6 +37,11 @@ class _ServiceNameFieldsState extends State<ServiceNameFields> {
       future: _options,
       builder: (context, snapshot) {
         final editing = widget.onApply == null;
+        final loading = snapshot.connectionState == ConnectionState.waiting;
+        const progress = SizedBox.square(
+          dimension: 18,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        );
         Widget field(
           TextEditingController controller,
           String label,
@@ -49,6 +54,8 @@ class _ServiceNameFieldsState extends State<ServiceNameFields> {
               controller: controller,
               label: Text(label),
               leadingIcon: Icon(icon),
+              trailingIcon: loading ? progress : null,
+              selectedTrailingIcon: loading ? progress : null,
               expandedInsets: EdgeInsets.zero,
               menuHeight: 240,
               requestFocusOnTap: true,
@@ -89,6 +96,15 @@ class _ServiceNameFieldsState extends State<ServiceNameFields> {
                 'Proveedor',
                 Icons.business_outlined,
                 'providers',
+              ),
+            if (snapshot.hasError && !loading)
+              TextButton.icon(
+                onPressed: () {
+                  final api = DependenciesScope.of(context).servicesApi;
+                  setState(() => _options = api.suggestions());
+                },
+                icon: const Icon(Icons.refresh),
+                label: const Text('Reintentar sugerencias'),
               ),
           ],
         );

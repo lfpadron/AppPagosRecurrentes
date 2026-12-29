@@ -4,19 +4,18 @@ import '../../../shared/formatters.dart';
 import 'service_account.dart';
 
 class ServicesApi {
-  const ServicesApi(this._apiClient) : _localDatabase = null;
-  const ServicesApi.local(this._localDatabase) : _apiClient = null;
+  ServicesApi(this._apiClient) : _localDatabase = null;
+  ServicesApi.local(this._localDatabase) : _apiClient = null;
 
   final ApiClient? _apiClient;
   final LocalAppDatabase? _localDatabase;
+  bool _useServiceList = false;
 
   Future<Map<String, List<String>>> suggestions() async {
     final local = _localDatabase;
     final Map<String, dynamic> names;
     if (local == null) {
-      names =
-          await _apiClient!.getJson('/services/suggestions')
-              as Map<String, dynamic>;
+      names = await _remoteSuggestions();
     } else {
       final data = await local.exportSyncSnapshot();
       List<Object?> values(String field) => [
@@ -40,6 +39,36 @@ class ServicesApi {
       final sorted = unique.keys.toList()..sort();
       return MapEntry(key, [for (final name in sorted) unique[name]!]);
     });
+  }
+
+  Future<Map<String, dynamic>> _remoteSuggestions() async {
+    if (!_useServiceList) {
+      try {
+        final data = await _apiClient!
+            .getJson('/services/suggestions')
+            .timeout(const Duration(seconds: 5));
+        const keys = ['entities', 'services', 'providers'];
+        if (data is Map<String, dynamic> &&
+            keys.every((key) => data[key] is List && data[key].isNotEmpty)) {
+          return {for (final key in keys) key: data[key]};
+        }
+      } on ApiException catch (error) {
+        if (error.statusCode == 401 || error.statusCode == 403) rethrow;
+        // Older APIs treat "suggestions" as a service UUID and return 422.
+        _useServiceList = const {404, 405, 422}.contains(error.statusCode);
+      } on Exception {
+        // A transient connection error should not disable future attempts.
+      }
+    }
+
+    final services = await listAllServices().timeout(
+      const Duration(seconds: 15),
+    );
+    return {
+      'entities': [for (final item in services) item.objectName],
+      'services': [for (final item in services) item.serviceName],
+      'providers': [for (final item in services) item.providerName],
+    };
   }
 
   Future<List<ServiceAccount>> listServices({
@@ -68,7 +97,7 @@ class ServicesApi {
               '/services',
               query,
               cacheKey: _cacheKey('services', query),
-              fallbackCacheKey: 'services:last',
+              fallbackCacheKey: offset == 0 ? 'services:last' : null,
             )
             as List<dynamic>;
     return data

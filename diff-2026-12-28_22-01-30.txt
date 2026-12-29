@@ -1,0 +1,115 @@
+diff --git a/mobile/lib/features/services/data/services_api.dart b/mobile/lib/features/services/data/services_api.dart
+index 4206869..4d3706a 100644
+--- a/mobile/lib/features/services/data/services_api.dart
++++ b/mobile/lib/features/services/data/services_api.dart
+@@ -4,19 +4,18 @@ import '../../../shared/formatters.dart';
+ import 'service_account.dart';
+ 
+ class ServicesApi {
+-  const ServicesApi(this._apiClient) : _localDatabase = null;
+-  const ServicesApi.local(this._localDatabase) : _apiClient = null;
++  ServicesApi(this._apiClient) : _localDatabase = null;
++  ServicesApi.local(this._localDatabase) : _apiClient = null;
+ 
+   final ApiClient? _apiClient;
+   final LocalAppDatabase? _localDatabase;
++  bool _useServiceList = false;
+ 
+   Future<Map<String, List<String>>> suggestions() async {
+     final local = _localDatabase;
+     final Map<String, dynamic> names;
+     if (local == null) {
+-      names =
+-          await _apiClient!.getJson('/services/suggestions')
+-              as Map<String, dynamic>;
++      names = await _remoteSuggestions();
+     } else {
+       final data = await local.exportSyncSnapshot();
+       List<Object?> values(String field) => [
+@@ -42,6 +41,36 @@ class ServicesApi {
+     });
+   }
+ 
++  Future<Map<String, dynamic>> _remoteSuggestions() async {
++    if (!_useServiceList) {
++      try {
++        final data = await _apiClient!
++            .getJson('/services/suggestions')
++            .timeout(const Duration(seconds: 5));
++        const keys = ['entities', 'services', 'providers'];
++        if (data is Map<String, dynamic> &&
++            keys.every((key) => data[key] is List && data[key].isNotEmpty)) {
++          return {for (final key in keys) key: data[key]};
++        }
++      } on ApiException catch (error) {
++        if (error.statusCode == 401 || error.statusCode == 403) rethrow;
++        // Older APIs treat "suggestions" as a service UUID and return 422.
++        _useServiceList = const {404, 405, 422}.contains(error.statusCode);
++      } on Exception {
++        // A transient connection error should not disable future attempts.
++      }
++    }
++
++    final services = await listAllServices().timeout(
++      const Duration(seconds: 15),
++    );
++    return {
++      'entities': [for (final item in services) item.objectName],
++      'services': [for (final item in services) item.serviceName],
++      'providers': [for (final item in services) item.providerName],
++    };
++  }
++
+   Future<List<ServiceAccount>> listServices({
+     String? objectName,
+     ServiceLifecycleStatus? status,
+@@ -68,7 +97,7 @@ class ServicesApi {
+               '/services',
+               query,
+               cacheKey: _cacheKey('services', query),
+-              fallbackCacheKey: 'services:last',
++              fallbackCacheKey: offset == 0 ? 'services:last' : null,
+             )
+             as List<dynamic>;
+     return data
+diff --git a/mobile/lib/shared/widgets/service_name_fields.dart b/mobile/lib/shared/widgets/service_name_fields.dart
+index ae7ad88..5eb91b8 100644
+--- a/mobile/lib/shared/widgets/service_name_fields.dart
++++ b/mobile/lib/shared/widgets/service_name_fields.dart
+@@ -37,6 +37,11 @@ class _ServiceNameFieldsState extends State<ServiceNameFields> {
+       future: _options,
+       builder: (context, snapshot) {
+         final editing = widget.onApply == null;
++        final loading = snapshot.connectionState == ConnectionState.waiting;
++        const progress = SizedBox.square(
++          dimension: 18,
++          child: CircularProgressIndicator(strokeWidth: 2),
++        );
+         Widget field(
+           TextEditingController controller,
+           String label,
+@@ -49,6 +54,8 @@ class _ServiceNameFieldsState extends State<ServiceNameFields> {
+               controller: controller,
+               label: Text(label),
+               leadingIcon: Icon(icon),
++              trailingIcon: loading ? progress : null,
++              selectedTrailingIcon: loading ? progress : null,
+               expandedInsets: EdgeInsets.zero,
+               menuHeight: 240,
+               requestFocusOnTap: true,
+@@ -90,6 +97,15 @@ class _ServiceNameFieldsState extends State<ServiceNameFields> {
+                 Icons.business_outlined,
+                 'providers',
+               ),
++            if (snapshot.hasError && !loading)
++              TextButton.icon(
++                onPressed: () {
++                  final api = DependenciesScope.of(context).servicesApi;
++                  setState(() => _options = api.suggestions());
++                },
++                icon: const Icon(Icons.refresh),
++                label: const Text('Reintentar sugerencias'),
++              ),
+           ],
+         );
+       },
